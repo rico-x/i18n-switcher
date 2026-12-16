@@ -10,7 +10,8 @@ DerivedData/
 data/raw/
 data/corpus/
 
-# Working notes
+# Working notes, kept local
 docs/PLAN.md
+docs/ROADMAP.md
 
 .DS_Store

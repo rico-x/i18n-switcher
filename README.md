@@ -307,7 +307,7 @@ swift run -c release i18n-eval            # точность на корпусе
 
 ## Участие
 
-Как собрать, проверить и предложить изменение — в [CONTRIBUTING.md](CONTRIBUTING.md). План работ — [docs/ROADMAP.md](docs/ROADMAP.md), изменения по версиям — [CHANGELOG.md](CHANGELOG.md). Об уязвимостях сообщайте приватно, см. [SECURITY.md](SECURITY.md). Правила общения — [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+Как собрать, проверить и предложить изменение — в [CONTRIBUTING.md](CONTRIBUTING.md). Изменения по версиям — [CHANGELOG.md](CHANGELOG.md). Об уязвимостях сообщайте приватно, см. [SECURITY.md](SECURITY.md). Правила общения — [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## Лицензия
 
