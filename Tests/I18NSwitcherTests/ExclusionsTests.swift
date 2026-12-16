@@ -62,4 +62,45 @@ struct ExclusionsTests {
             #expect(Exclusions.prefixMode(for: "com.jetbrains.pycharm") == .manualOnly)
         }
     }
+
+    @Test func timingFollowsTheGeneralSettingByDefault() {
+        withSuite { _ in
+            #expect(Exclusions.timings.isEmpty)
+            #expect(Exclusions.timing(forKey: app) == .general)
+            #expect(Exclusions.timing(forKey: "com.apple.Terminal") == .general)
+        }
+    }
+
+    @Test func boundaryOnlyIsKeptAndDroppedWhenItEqualsTheDefault() {
+        withSuite { suite in
+            Exclusions.setTiming(.boundaryOnly, for: app)
+            Exclusions.defaults = suite
+            #expect(Exclusions.timing(forKey: app) == .boundaryOnly)
+            Exclusions.setTiming(.general, for: app)
+            #expect(Exclusions.timings[app] == nil)
+            #expect(Exclusions.timing(forKey: app) == .general)
+        }
+    }
+
+    @Test func prefixTimingCoversItsAppsUnlessOneSaysOtherwise() {
+        withSuite { _ in
+            Exclusions.setTiming(.boundaryOnly, for: "com.example.*")
+            #expect(Exclusions.timing(forKey: app) == .boundaryOnly)
+            Exclusions.setTiming(.general, for: app)
+            #expect(Exclusions.timings[app] == .general)
+            #expect(Exclusions.timing(forKey: app) == .general)
+            #expect(Exclusions.timing(forKey: "com.example.other") == .boundaryOnly)
+        }
+    }
+
+    @Test func timingIsASeparateChoiceFromTheMode() {
+        withSuite { _ in
+            Exclusions.setMode(.manualOnly, for: app)
+            Exclusions.setTiming(.boundaryOnly, for: app)
+            Exclusions.clearMode(for: app)
+            #expect(Exclusions.timing(forKey: app) == .boundaryOnly)
+            Exclusions.removeRules([app])
+            #expect(Exclusions.timing(forKey: app) == .general)
+        }
+    }
 }

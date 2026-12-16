@@ -15,7 +15,12 @@
 //            converting a one-letter word together with the next one), --mid-word (correct in the
 //            middle of a word, Detector.switchesEarly), --sweep-mid (try MidWordTuning values),
 //            --keys TEXT (type TEXT's keys on the US layout, as a person would, and print what the
-//            field ends up with and every replacement; repeatable)
+//            field ends up with and every replacement; repeatable), --start ru (--keys starts on
+//            the Russian layout), --lines FILE (check only the line set, data/lines.json by default),
+//            --letter-margin X (Detector.Tuning.letterReadingMargin), --only TEXT (corpus files whose
+//            path contains TEXT; repeatable: "--only news" is a development set, "--only web" a
+//            held-out one), --json FILE (also write a machine-readable report of both modes, see
+//            Report.swift)
 import Foundation
 import I18NCore
 
@@ -33,6 +38,12 @@ var leadingLetter = true
 var midWord = false
 var keyTexts: [String] = []
 var sweepMid = false
+var linesFile = "data/lines.json"
+var linesOnly = false
+var keyStart = 0
+var letterMargin: Double?
+var onlyFiles: [String] = []
+var jsonFile: String?
 var arguments = CommandLine.arguments.dropFirst().makeIterator()
 while let argument = arguments.next() {
     switch argument {
@@ -48,13 +59,20 @@ while let argument = arguments.next() {
     case "--no-leading": leadingLetter = false
     case "--mid-word": midWord = true
     case "--sweep-mid": sweepMid = true
+    case "--lines":
+        linesOnly = true
+        linesFile = arguments.next() ?? linesFile
+    case "--start": keyStart = arguments.next() == "ru" ? 1 : 0
+    case "--letter-margin": letterMargin = Double(arguments.next() ?? "")
+    case "--only": onlyFiles.append(arguments.next() ?? "")
+    case "--json": jsonFile = arguments.next()
     default:
         FileHandle.standardError.write(Data("unknown option \(argument)\n".utf8))
         exit(2)
     }
 }
 
-let detector: Detector
+var detector: Detector
 if useBuiltin {
     detector = .builtin
 } else {
@@ -65,6 +83,8 @@ if useBuiltin {
         exit(1)
     }
 }
+
+if let letterMargin { detector.tuning.letterReadingMargin = letterMargin }
 
 if !translits.isEmpty {
     for text in translits {
@@ -90,12 +110,40 @@ let layouts = [KeyLayout.fixtureUS, KeyLayout.fixtureRussianPC]
 if !keyTexts.isEmpty {
     for text in keyTexts {
         for mid in [false, true] {
-            let (field, log) = simulateKeys(text, detector: detector, midWord: mid, leadingLetter: leadingLetter)
+            let (field, log) = simulateKeys(text, detector: detector, midWord: mid, leadingLetter: leadingLetter,
+                                            start: keyStart)
             print("\(mid ? "посреди слова" : "на пробеле   "): \(field)")
             for line in log { print("    \(line)") }
         }
     }
     exit(0)
+}
+
+/// The line set: a line per failure, then a total per mode.
+@MainActor func reportLines(_ path: String) -> [LineResult]? {
+    guard FileManager.default.fileExists(atPath: path) else { return nil }
+    let set: LineSet
+    do {
+        set = try LineSet.load(path)
+    } catch {
+        print("Набор строк \(path): не читается: \(error)")
+        return []
+    }
+    let results = checkAll(set, detector: detector)
+    for result in results where !result.passed {
+        print("  \(result.lineCase.isKnown(result.mode) ? "известно: " : "")\(result.summary)")
+    }
+    let modes = EngineMode.allCases.map { mode in
+        let ofMode = results.filter { $0.mode == mode }
+        return "\(mode.rawValue) \(ofMode.filter(\.passed).count)/\(ofMode.count)"
+    }
+    print("Набор строк v\(set.version) (\(set.cases.count) строк): прошло " + modes.joined(separator: ", "))
+    return results
+}
+
+if linesOnly {
+    let results = reportLines(linesFile) ?? []
+    exit(results.isEmpty || results.contains { $0.passed == $0.lineCase.isKnown($0.mode) } ? 1 : 0)
 }
 
 struct Sample {
@@ -104,6 +152,14 @@ struct Sample {
     let strokes: [KeyStroke]
     var count: Int
     var length: Int
+}
+
+/// Why a token of the corpus is not a sample.
+enum DropReason: String, CaseIterable, Codable {
+    /// Not a word of one language with trailing ".,!?;:" only (see `normalize`).
+    case shape
+    /// A character without a key on its layout, or a key without a character on the other one.
+    case keys
 }
 
 /// A word typed before Space: letters of one language (English: inner apostrophes) and trailing
@@ -128,16 +184,32 @@ func normalize(_ raw: Substring) -> (String, Language)? {
     return (String(view), language)
 }
 
-func collect(_ lines: [Substring], into samples: inout [String: Sample]) {
-    for line in lines {
-        for raw in line.split(whereSeparator: { $0 == " " || $0 == "\t" }) {
-            guard let (token, language) = normalize(raw) else { continue }
-            if samples[token] != nil { samples[token]!.count += 1; continue }
-            guard let strokes = layouts[Int(language.rawValue)].strokes(for: token),
-                  layouts[Int(language.opposite.rawValue)].scalars(strokes) != nil else { continue }
-            samples[token] = Sample(token: token, language: language, strokes: strokes, count: 1,
-                                    length: token.unicodeScalars.count)
+/// Samples of a set of lines, with how many tokens were taken and left out.
+struct SampleSet {
+    var samples: [String: Sample] = [:]
+    var tokens = 0
+    var dropped: [DropReason: Int] = [:]
+    var droppedDistinct: [DropReason: Set<Substring>] = [:]
+
+    var accepted: Int { samples.values.reduce(0) { $0 + $1.count } }
+
+    mutating func collect(_ lines: [Substring]) {
+        for line in lines {
+            for raw in line.split(whereSeparator: { $0 == " " || $0 == "\t" }) {
+                tokens += 1
+                guard let (token, language) = normalize(raw) else { drop(raw, .shape); continue }
+                if samples[token] != nil { samples[token]!.count += 1; continue }
+                guard let strokes = layouts[Int(language.rawValue)].strokes(for: token),
+                      layouts[Int(language.opposite.rawValue)].scalars(strokes) != nil else { drop(raw, .keys); continue }
+                samples[token] = Sample(token: token, language: language, strokes: strokes, count: 1,
+                                        length: token.unicodeScalars.count)
+            }
         }
+    }
+
+    private mutating func drop(_ raw: Substring, _ reason: DropReason) {
+        dropped[reason, default: 0] += 1
+        droppedDistinct[reason, default: []].insert(raw)
     }
 }
 
@@ -146,18 +218,19 @@ func readLines(_ path: String) -> [Substring] {
     return text.split(separator: "\n")
 }
 
-var corpusSamples: [String: Sample] = [:]
+var corpusSet = SampleSet()
 var corpusFiles: [String] = []
 /// Sentences whose every word is a sample word of one language, for typing whole phrases.
 var phrases: [[String]] = []
 if let walker = FileManager.default.enumerator(atPath: corpusDirectory) {
-    for case let path as String in walker where path.hasSuffix("-sentences.txt") {
+    for case let path as String in walker where path.hasSuffix("-sentences.txt")
+        && (onlyFiles.isEmpty || onlyFiles.contains(where: path.contains)) {
         corpusFiles.append(path)
         // "id<TAB>sentence"
         let sentences = readLines(corpusDirectory + "/" + path).map { line in
             line.firstIndex(of: "\t").map { line[line.index(after: $0)...] } ?? line
         }
-        collect(sentences, into: &corpusSamples)
+        corpusSet.collect(sentences)
         for sentence in sentences {
             let parts = sentence.split(separator: " ")
             guard parts.count >= 2, parts.count <= 30 else { continue }
@@ -167,16 +240,17 @@ if let walker = FileManager.default.enumerator(atPath: corpusDirectory) {
         }
     }
 }
-var techSamples: [String: Sample] = [:]
-collect(readLines(techFile), into: &techSamples)
+corpusFiles.sort()
+let corpusSamples = corpusSet.samples
+var techSet = SampleSet()
+techSet.collect(readLines(techFile))
+let techSamples = techSet.samples
 if corpusSamples.isEmpty {
     FileHandle.standardError.write(Data("no *-sentences.txt under \(corpusDirectory)\n".utf8))
     exit(1)
 }
 
 // MARK: Evaluation
-
-enum Outcome { case untouched, corrected(String) }
 
 /// Types the keys and Space into a simulated text field, as the app does: replacements edit the
 /// text and switch the layout. Returns the word if the engine changed it, with whether that
@@ -217,23 +291,31 @@ struct Tally {
     var falseList: [(String, String, Int)] = []
     var missList: [(String, Int)] = []
     var wrongList: [(String, String, Int)] = []
+
+    static func + (a: Tally, b: Tally) -> Tally {
+        var sum = a
+        sum.total += b.total; sum.falseCorrections += b.falseCorrections
+        sum.wrongTotal += b.wrongTotal; sum.hits += b.hits; sum.misses += b.misses; sum.wrong += b.wrong
+        sum.earlyFalse += b.earlyFalse; sum.earlyHits += b.earlyHits
+        return sum
+    }
 }
 
 func lengthBucket(_ length: Int) -> Int { min(max(length, 1), 7) }
 
-struct Report {
+struct CorpusReport {
     var byLanguage: [Language: Tally] = [:]
     var byLength: [Int: Tally] = [:]
     var decisions = 0
     var seconds = 0.0
 }
 
-@MainActor func evaluate(_ samples: [Sample], detector: Detector, keepLists: Bool, midWord: Bool = midWord) -> Report {
+@MainActor func evaluate(_ samples: [Sample], detector: Detector, keepLists: Bool, midWord: Bool) -> CorpusReport {
     var engine = TypingEngine(detector: detector)
     engine.correctsMidWord = midWord
     engine.setLayouts(layouts)
     var clock: UInt64 = 1_000_000_000
-    var report = Report()
+    var report = CorpusReport()
     let start = DispatchTime.now().uptimeNanoseconds
     for sample in samples {
         let own = Int(sample.language.rawValue)
@@ -275,7 +357,7 @@ func percent(_ part: Int, _ whole: Int) -> String {
     whole == 0 ? "—" : String(format: "%.2f %%", Double(part) * 100 / Double(whole))
 }
 
-@MainActor func summary(_ tally: Tally) -> String {
+func summary(_ tally: Tally, midWord: Bool) -> String {
     "не тронуто \(percent(tally.total - tally.falseCorrections, tally.total)) (ложных \(tally.falseCorrections)), " +
         "исправлено в чужой раскладке \(percent(tally.hits, tally.wrongTotal)) " +
         "(пропусков \(tally.misses), неверно \(tally.wrong))" +
@@ -289,32 +371,55 @@ func percent(_ part: Int, _ whole: Int) -> String {
     print("    " + sorted.map(line).joined(separator: ", "))
 }
 
-let corpus = Array(corpusSamples.values)
-let words = corpus.reduce(0) { $0 + $1.count }
-print("Словари: \(useBuiltin ? "встроенные" : dictionaryDirectory) — EN \(detector.model(.english).lexicon.count), RU \(detector.model(.russian).lexicon.count) слов")
-print("Корпус: \(corpusFiles.count) файлов, \(words) слов, \(corpus.count) разных")
-let report = evaluate(corpus, detector: detector, keepLists: true)
-for language in [Language.english, .russian] {
-    guard let tally = report.byLanguage[language] else { continue }
-    print("\(language.shortName): \(tally.total) слов — \(summary(tally))")
-    printList("ложные исправления", tally.falseList, count: { $0.2 }) { "\($0.0)→\($0.1) ×\($0.2)" }
-    printList("пропуски", tally.missList, count: { $0.1 }) { "\($0.0) ×\($0.1)" }
-    printList("неверно", tally.wrongList, count: { $0.2 }) { "\($0.0)→\($0.1) ×\($0.2)" }
-}
-print("По длине слова:")
-for length in report.byLength.keys.sorted() {
-    print("  \(length == 7 ? "7+" : String(length)): \(summary(report.byLength[length]!))")
-}
-if !techSamples.isEmpty {
-    let tech = evaluate(Array(techSamples.values), detector: detector, keepLists: true)
-    if let tally = tech.byLanguage[.english] {
-        print("Команды и идентификаторы (\(techFile)): \(tally.total) слов — не тронуто \(percent(tally.total - tally.falseCorrections, tally.total)) (ложных \(tally.falseCorrections))")
-        printList("ложные исправления", tally.falseList, count: { $0.2 }) { "\($0.0)→\($0.1) ×\($0.2)" }
+extension String {
+    init(scalars: [Unicode.Scalar]) {
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars)
+        self.init(view)
     }
 }
-// Whole phrases typed from the first word on the wrong layout, as people do: corrections are
-// applied to the text and switch the layout, the rest of the phrase follows on the new one.
-@MainActor func typePhrase(_ words: [String], detector: Detector) -> [String] {
+
+// Russian words followed by , . or ; typed on the US layout with those keys where US has them,
+// as some people do: the punctuation must stay punctuation ("ghbdtn," is "привет,"), while the
+// same keys are б, ю and ж for people who type by the Russian positions.
+struct PunctuationKeys {
+    var total = 0, kept = 0, letter = 0
+    var list: [(String, String, Int)] = []
+}
+
+@MainActor func evaluatePunctuationKeys(_ samples: [Sample], detector: Detector, midWord: Bool) -> PunctuationKeys {
+    var engine = TypingEngine(detector: detector)
+    engine.correctsMidWord = midWord
+    engine.setLayouts(layouts)
+    var clock: UInt64 = 1_000_000_000
+    var result = PunctuationKeys()
+    let usKeys: [Unicode.Scalar: KeyStroke] = [",": KeyStroke(keyCode: 43, shift: false), ".": KeyStroke(keyCode: 47, shift: false),
+                                                ";": KeyStroke(keyCode: 41, shift: false)]
+    for sample in samples where sample.language == .russian {
+        guard let mark = sample.token.unicodeScalars.last, let key = usKeys[mark] else { continue }
+        let stem = String(sample.token.unicodeScalars.dropLast())
+        guard stem.unicodeScalars.allSatisfy({ Language.russian.isLetter($0) }),
+              let strokes = layouts[1].strokes(for: stem) else { continue }
+        result.total += sample.count
+        let typed = type(&engine, strokes + [key], layout: 0, clock: &clock)?.text
+        if typed == sample.token {
+            result.kept += sample.count
+        } else if let typed, typed.unicodeScalars.last.map(Language.russian.isLetter) == true {
+            result.letter += sample.count
+            result.list.append((sample.token, typed, sample.count))
+        }
+    }
+    return result
+}
+
+/// Whole phrases typed from the first word on the wrong layout, as people do: corrections are
+/// applied to the text and switch the layout, the rest of the phrase follows on the new one.
+struct PhraseReport {
+    var total = 0, correct = 0, words = 0, wordsCorrect = 0, firstWrongOnly = 0
+    var mistakes: [String: Int] = [:]
+}
+
+@MainActor func typePhrase(_ words: [String], detector: Detector, midWord: Bool) -> [String] {
     guard let first = corpusSamples[words[0]] else { return [] }
     var engine = TypingEngine(detector: detector)
     engine.convertsLeadingLetter = leadingLetter
@@ -331,32 +436,85 @@ if !techSamples.isEmpty {
     return field.text.split(separator: " ").map(String.init)
 }
 
-extension String {
-    init(scalars: [Unicode.Scalar]) {
-        var view = String.UnicodeScalarView()
-        view.append(contentsOf: scalars)
-        self.init(view)
+@MainActor func evaluatePhrases(detector: Detector, midWord: Bool) -> PhraseReport {
+    var report = PhraseReport()
+    for words in phrases {
+        let typed = typePhrase(words, detector: detector, midWord: midWord)
+        guard typed.count == words.count else { continue }
+        let wrong = zip(typed, words).filter { $0 != $1 }
+        report.total += 1
+        report.words += words.count
+        report.wordsCorrect += words.count - wrong.count
+        if wrong.isEmpty { report.correct += 1 }
+        if wrong.count == 1 && typed[0] != words[0] { report.firstWrongOnly += 1 }
+        for (got, want) in wrong.prefix(2) { report.mistakes["\(want)→\(got)", default: 0] += 1 }
     }
+    return report
 }
 
-var phraseCorrect = 0, phraseWords = 0, phraseWordsCorrect = 0, firstWrongOnly = 0
-var phraseMistakes: [String: Int] = [:]
-for words in phrases {
-    let typed = typePhrase(words, detector: detector)
-    guard typed.count == words.count else { continue }
-    let wrong = zip(typed, words).filter { $0 != $1 }
-    phraseWords += words.count
-    phraseWordsCorrect += words.count - wrong.count
-    if wrong.isEmpty { phraseCorrect += 1 }
-    if wrong.count == 1 && typed[0] != words[0] { firstWrongOnly += 1 }
-    for (got, want) in wrong.prefix(2) { phraseMistakes["\(want)→\(got)", default: 0] += 1 }
+/// Everything measured in one mode.
+struct ModeResult {
+    var corpus: CorpusReport
+    var tech: Tally?
+    var punctuation: PunctuationKeys
+    var phrases: PhraseReport
 }
-print("Фразы целиком, набранные с первого слова в чужой раскладке: \(phrases.count) фраз — без ошибок \(percent(phraseCorrect, phrases.count)), " +
-      "верных слов \(percent(phraseWordsCorrect, phraseWords)); ошибка только в первом слове: \(firstWrongOnly)")
-printList("частые ошибки", Array(phraseMistakes), count: { $0.value }) { "\($0.key) ×\($0.value)" }
+
+@MainActor func measure(midWord: Bool) -> ModeResult {
+    let corpus = evaluate(Array(corpusSamples.values), detector: detector, keepLists: true, midWord: midWord)
+    let tech = techSamples.isEmpty ? nil
+        : evaluate(Array(techSamples.values), detector: detector, keepLists: true, midWord: midWord).byLanguage[.english]
+    return ModeResult(corpus: corpus, tech: tech,
+                      punctuation: evaluatePunctuationKeys(Array(corpusSamples.values), detector: detector, midWord: midWord),
+                      phrases: evaluatePhrases(detector: detector, midWord: midWord))
+}
+
+// MARK: Output
+
+let corpus = Array(corpusSamples.values)
+print("Словари: \(useBuiltin ? "встроенные" : dictionaryDirectory) — EN \(detector.model(.english).lexicon.count), RU \(detector.model(.russian).lexicon.count) слов")
+print("Корпус: \(corpusFiles.count) файлов, \(corpusSet.accepted) слов, \(corpus.count) разных" +
+      "; отброшено \(corpusSet.dropped.values.reduce(0, +)) из \(corpusSet.tokens)")
+let result = measure(midWord: midWord)
+for language in [Language.english, .russian] {
+    guard let tally = result.corpus.byLanguage[language] else { continue }
+    print("\(language.shortName): \(tally.total) слов — \(summary(tally, midWord: midWord))")
+    printList("ложные исправления", tally.falseList, count: { $0.2 }) { "\($0.0)→\($0.1) ×\($0.2)" }
+    printList("пропуски", tally.missList, count: { $0.1 }) { "\($0.0) ×\($0.1)" }
+    printList("неверно", tally.wrongList, count: { $0.2 }) { "\($0.0)→\($0.1) ×\($0.2)" }
+}
+print("По длине слова:")
+for length in result.corpus.byLength.keys.sorted() {
+    print("  \(length == 7 ? "7+" : String(length)): \(summary(result.corpus.byLength[length]!, midWord: midWord))")
+}
+let punctuation = result.punctuation
+print("RU со знаком с английской клавиши (, . ;): \(punctuation.total) слов — знак сохранён \(percent(punctuation.kept, punctuation.total)), " +
+      "прочитан буквой \(punctuation.letter)")
+printList("буквой вместо знака", punctuation.list, count: { $0.2 }) { "\($0.0)→\($0.1) ×\($0.2)" }
+if let tally = result.tech {
+    print("Команды и идентификаторы (\(techFile)): \(tally.total) слов — не тронуто \(percent(tally.total - tally.falseCorrections, tally.total)) (ложных \(tally.falseCorrections))")
+    printList("ложные исправления", tally.falseList, count: { $0.2 }) { "\($0.0)→\($0.1) ×\($0.2)" }
+}
+let phraseReport = result.phrases
+print("Фразы целиком, набранные с первого слова в чужой раскладке: \(phrases.count) фраз — без ошибок \(percent(phraseReport.correct, phrases.count)), " +
+      "верных слов \(percent(phraseReport.wordsCorrect, phraseReport.words)); ошибка только в первом слове: \(phraseReport.firstWrongOnly)")
+printList("частые ошибки", Array(phraseReport.mistakes), count: { $0.value }) { "\($0.key) ×\($0.value)" }
+let lineResults = reportLines(linesFile)
 
 print(String(format: "Скорость: %.2f мкс на слово (набор, решение и пробел через TypingEngine)",
-             report.seconds * 1e6 / Double(report.decisions)))
+             result.corpus.seconds * 1e6 / Double(result.corpus.decisions)))
+
+if let jsonFile {
+    let other = measure(midWord: !midWord)
+    let modes = midWord ? ["boundary": other, "mid": result] : ["boundary": result, "mid": other]
+    do {
+        try writeReport(to: jsonFile, modes: modes, lines: lineResults)
+        print("Отчёт: \(jsonFile)")
+    } catch {
+        FileHandle.standardError.write(Data("cannot write \(jsonFile): \(error)\n".utf8))
+        exit(1)
+    }
+}
 
 if sweepMid {
     print("\nПосреди слова (букв, порог, отрыв): ложных всего и посреди слова, на командах, исправлено посреди слова")
@@ -369,13 +527,7 @@ if sweepMid {
                 tuned.midWord.targetScore = targetScore
                 tuned.midWord.margin = margin
                 let result = evaluate(corpus, detector: tuned, keepLists: false, midWord: true)
-                let all = result.byLanguage.values.reduce(Tally()) { sum, tally in
-                    var sum = sum
-                    sum.total += tally.total; sum.falseCorrections += tally.falseCorrections
-                    sum.earlyFalse += tally.earlyFalse
-                    sum.wrongTotal += tally.wrongTotal; sum.hits += tally.hits; sum.earlyHits += tally.earlyHits
-                    return sum
-                }
+                let all = result.byLanguage.values.reduce(Tally(), +)
                 let techFalse = tech.isEmpty ? 0 : evaluate(tech, detector: tuned, keepLists: false, midWord: true)
                     .byLanguage.values.reduce(0) { $0 + $1.falseCorrections }
                 print(String(format: "  %d %.2f %.2f  ложных %d (посреди %d), на командах %d, полнота %@, посреди слова %@",
@@ -398,14 +550,9 @@ if sweep {
                 tuning.margin = margin
                 var tuned = detector
                 tuned.tuning = tuning
-                let result = evaluate(corpus, detector: tuned, keepLists: false)
-                let all = result.byLanguage.values.reduce(Tally()) { sum, tally in
-                    var sum = sum
-                    sum.total += tally.total; sum.falseCorrections += tally.falseCorrections
-                    sum.wrongTotal += tally.wrongTotal; sum.hits += tally.hits
-                    return sum
-                }
-                let techFalse = tech.isEmpty ? 0 : evaluate(tech, detector: tuned, keepLists: false)
+                let result = evaluate(corpus, detector: tuned, keepLists: false, midWord: midWord)
+                let all = result.byLanguage.values.reduce(Tally(), +)
+                let techFalse = tech.isEmpty ? 0 : evaluate(tech, detector: tuned, keepLists: false, midWord: midWord)
                     .byLanguage.values.reduce(0) { $0 + $1.falseCorrections }
                 print(String(format: "  %d %.2f %.2f  ложных %d (%@), на командах %d, полнота %@",
                              minimumLength, targetScore, margin, all.falseCorrections,

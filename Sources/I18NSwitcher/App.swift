@@ -282,9 +282,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         restoreLayout(for: app)
         let mode = Exclusions.mode(for: app)
         let keycodes = Exclusions.usesKeycodes(app)
+        let boundaryOnly = Exclusions.timing(for: app) == .boundaryOnly
         shared.update { state in
             state.appMode = mode
             state.keycodeTyping = keycodes
+            state.boundaryOnly = boundaryOnly
             state.frontmostPID = app.processIdentifier
             state.appVersion += 1
         }
@@ -324,9 +326,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let app = frontApp else { return }
         let mode = Exclusions.mode(for: app)
         let keycodes = Exclusions.usesKeycodes(app)
+        let boundaryOnly = Exclusions.timing(for: app) == .boundaryOnly
         shared.update { state in
             state.appMode = mode
             state.keycodeTyping = keycodes
+            state.boundaryOnly = boundaryOnly
         }
         refreshStatus()
     }
@@ -371,6 +375,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.onToggleKeycodes = { [weak self] in
             guard let app = self?.frontApp, let id = app.bundleIdentifier else { return }
             Exclusions.setKeycode(!Exclusions.usesKeycodes(app), for: id)
+        }
+        status.onToggleBoundaryOnly = { [weak self] in
+            guard let app = self?.frontApp, let id = app.bundleIdentifier else { return }
+            Exclusions.setTiming(Exclusions.timing(for: app) == .boundaryOnly ? .general : .boundaryOnly, for: id)
         }
         status.onToggleOption = { [weak self] in
             Settings.optionTap.toggle()
@@ -447,7 +455,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.update(StatusController.Model(
             label: inputSources.currentLabel, paused: state.paused, autoSwitch: state.autoSwitch,
             hasAccess: tap != nil, appName: frontApp?.localizedName, appMode: state.appMode,
-            keycodeTyping: state.keycodeTyping, optionTap: state.optionTap, shiftChord: state.shiftChord,
+            keycodeTyping: state.keycodeTyping, boundaryOnly: state.boundaryOnly,
+            optionTap: state.optionTap, shiftChord: state.shiftChord,
             caseHotkey: state.caseHotkey, translitHotkey: state.translitHotkey,
             secureInputApp: secureInput.blockingApp,
             strictField: state.strictField,

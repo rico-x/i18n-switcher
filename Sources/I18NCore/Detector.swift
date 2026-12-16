@@ -124,6 +124,13 @@ public struct Detector: Sendable {
         "com net org edu gov info biz io dev co uk ru su de au fr us doc docx xls xlsx exe dll ini txt pdf png jpg jpeg gif svg ico md log js ts cs css ps1 xml json yml yaml"
             .split(separator: " ").map(String.init))
 
+    /// Abbreviations kept as typed when a period follows: "vs." is not "мы.", "Jr." not "Ок.",
+    /// "шт." not "in.", "Св." not "Cd.". Lower-case, without the period.
+    private static let abbreviations: [Set<String>] = [
+        Set("vs jr sr dr mr mrs ms st etc inc ltd co corp no vol fig approx dept est e.g i.e cf al ed eds".split(separator: " ").map(String.init)),
+        Set("св гр шт ст им ул пр др руб тыс млн млрд коп стр рис табл гл кв пер обл мин сек км кг мм см чел".split(separator: " ").map(String.init)),
+    ]
+
     // MARK: Public API
 
     /// Correction for a whole token (word plus trailing ".,!?;:"), or nil to leave it.
@@ -135,7 +142,8 @@ public struct Detector: Sendable {
 
         let stemEnd = Self.trailingPunctuationStart(source)
         guard stemEnd > 0, !isDottedName(source[..<stemEnd], language: from),
-              !Self.isShortCapitals(source[..<stemEnd], language: from) else { return nil }
+              !Self.isShortCapitals(source[..<stemEnd], language: from),
+              !Self.isAbbreviation(source, stemEnd: stemEnd, language: from) else { return nil }
         let sourceLexicon = model(from).lexicon
         // A known word as typed stays: "куб" is not "re," and "hello," is not "руддщб".
         if sourceLexicon.contains(String(scalars: source[..<stemEnd]).lowercased()) {
@@ -230,6 +238,33 @@ public struct Detector: Sendable {
     static func isShortCapitals(_ word: ArraySlice<Unicode.Scalar>, language: Language) -> Bool {
         word.count >= 2 && word.count <= 4 && word.allSatisfy { language.isLetter($0) } &&
             word.dropFirst().contains { $0.properties.isUppercase }
+    }
+
+    /// The stem is an abbreviation of the typed language and a period follows it.
+    static func isAbbreviation(_ token: [Unicode.Scalar], stemEnd: Int, language: Language) -> Bool {
+        stemEnd < token.count && token[stemEnd] == "." &&
+            abbreviations[Int(language.rawValue)].contains(String(scalars: token[..<stemEnd]).lowercased())
+    }
+
+    /// An English token that is an address, a file name, a path or an identifier rather than a
+    /// word: "name@example.com", "file.exe", "max_value", "v2", "/etc/hosts", "fix/input". A slash
+    /// at the end is not enough: "ujlf/" is "года.". For words switched in the middle, which the
+    /// boundary rules never saw.
+    public func isTechnical(_ token: [Unicode.Scalar]) -> Bool {
+        let stem = token[..<Self.trailingPunctuationStart(token)]
+        guard stem.contains(where: { Language.english.isLetter($0) }) else { return false }
+        for index in stem.indices {
+            let scalar = stem[index]
+            switch scalar {
+            case "@", "_", "\\": return true
+            case "/": if index + 1 < stem.endIndex && Language.english.isLetter(stem[index + 1]) { return true }
+            default: if scalar.properties.numericType != nil { return true }
+            }
+        }
+        // A file or domain suffix this list knows; any English word after a dot is not enough here:
+        // "vfybr.he" is "маникюру".
+        guard let lastDot = stem.lastIndex(of: "."), lastDot > stem.startIndex, lastDot < stem.endIndex - 1 else { return false }
+        return Self.dottedSuffixes.contains(String(scalars: stem[(lastDot + 1)...]).lowercased())
     }
 
     /// Manual conversion: the correction if there is one, otherwise the stem converted as is.

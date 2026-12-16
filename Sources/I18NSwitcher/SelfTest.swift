@@ -351,6 +351,26 @@ final class SelfTest: NSObject {
             _ = try? waitText("привет ")
             try doubleShift()
         }
+        try check("Посреди слова: имя файла возвращается на границе", from: .english, expected: "rkfcnth.exe ",
+                  layout: .english) {
+            try type("rkfcnth.exe ")
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        // An app set to «Только на границе слова»: nothing happens before the space, so ⇧⇧ converts
+        // the start typed so far instead of undoing a switch.
+        do {
+            shared.update { $0.boundaryOnly = true }
+            defer { shared.update { $0.boundaryOnly = false } }
+            try check("Только на границе слова: до пробела не исправляется", from: .english, expected: "кластер ",
+                      layout: .russian) {
+                try type("rkfcn")
+                Thread.sleep(forTimeInterval: 0.3)
+                try doubleShift()
+                try waitText("класт")
+                try type("ер ") // the layout is Russian now: the T and H keys
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+        }
         shared.update { state in
             state.wordExceptions = ["ghbdtn"]
             state.exceptionsVersion += 1

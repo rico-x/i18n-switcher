@@ -211,6 +211,21 @@ enum AppMode: String, CaseIterable, Sendable {
     }
 }
 
+/// When words are corrected in an application that works fully.
+enum CorrectionTiming: String, CaseIterable, Sendable {
+    /// As the general setting «Не дожидаясь пробела» says.
+    case general
+    /// At the space or Enter only, whatever the general setting.
+    case boundaryOnly = "boundary"
+
+    var title: String {
+        switch self {
+        case .general: "Как в общих настройках"
+        case .boundaryOnly: "Только на границе слова"
+        }
+    }
+}
+
 /// Per-application rules, edited in the Exclusions window and from the menu. A key ending in
 /// "*" matches a bundle id prefix. Main thread only.
 enum Exclusions {
@@ -245,19 +260,59 @@ enum Exclusions {
         "com.citrix.receiver.icaviewer.mac",
     ]
     private static let keycodeKey = "keycodeApps"
+    private static let timingKey = "appTimings"
 
     nonisolated(unsafe) private(set) static var rules: [String: AppMode] = load()
     /// Apps that get text as key presses in the target layout, not as Unicode strings.
     nonisolated(unsafe) private(set) static var keycodeApps: Set<String> = loadKeycodeApps()
 
+    /// When words are corrected, for apps that differ from the general setting. A mode other than
+    /// «Работает полностью» comes first: there is no automatic correction to time.
+    nonisolated(unsafe) private(set) static var timings: [String: CorrectionTiming] = loadTimings()
+
     private static func loadKeycodeApps() -> Set<String> {
         Set(defaults.stringArray(forKey: keycodeKey) ?? builtinKeycode)
+    }
+
+    private static func loadTimings() -> [String: CorrectionTiming] {
+        (defaults.dictionary(forKey: timingKey) as? [String: String] ?? [:]).compactMapValues(CorrectionTiming.init(rawValue:))
     }
 
     private static func reload() {
         rules = load()
         keycodeApps = loadKeycodeApps()
+        timings = loadTimings()
         gameCache = [:]
+    }
+
+    /// The app's own timing, then the longest prefix entry's, then the general setting.
+    static func timing(forKey key: String) -> CorrectionTiming {
+        timings[key] ?? prefixTiming(for: key) ?? .general
+    }
+
+    static func timing(for app: NSRunningApplication) -> CorrectionTiming {
+        app.bundleIdentifier.map(timing(forKey:)) ?? .general
+    }
+
+    static func prefixTiming(for id: String) -> CorrectionTiming? {
+        guard !id.hasSuffix("*") else { return nil }
+        let prefixes = timings.filter { $0.key.hasSuffix("*") && id.hasPrefix(String($0.key.dropLast())) }
+        return prefixes.max(by: { $0.key.count < $1.key.count })?.value
+    }
+
+    /// Keeps the list short: a choice equal to what applies without an entry drops the entry.
+    static func setTiming(_ timing: CorrectionTiming, for key: String) {
+        if timing == prefixTiming(for: key) ?? .general {
+            timings[key] = nil
+        } else {
+            timings[key] = timing
+        }
+        saveTimings()
+    }
+
+    private static func saveTimings() {
+        defaults.set(timings.mapValues(\.rawValue), forKey: timingKey)
+        NotificationCenter.default.post(name: changed, object: nil)
     }
 
     static func setKeycode(_ enabled: Bool, for key: String) {
@@ -290,19 +345,21 @@ enum Exclusions {
     }
 
     /// Drops the app's own mode, so a prefix entry or the game category applies again. The
-    /// key-code flag is a separate choice and stays.
+    /// key-code flag and the timing are separate choices and stay.
     static func clearMode(for key: String) {
         guard rules.removeValue(forKey: key) != nil else { return }
         save()
     }
 
-    /// Removes whole rows: the mode and the key-code flag.
+    /// Removes whole rows: the mode, the key-code flag and the timing.
     static func removeRules(_ keys: [String]) {
         for key in keys {
             rules[key] = nil
             keycodeApps.remove(key)
+            timings[key] = nil
         }
         defaults.set(keycodeApps.sorted(), forKey: keycodeKey)
+        defaults.set(timings.mapValues(\.rawValue), forKey: timingKey)
         save()
     }
 

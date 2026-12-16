@@ -424,18 +424,40 @@ public struct TypingEngine: Sendable {
         midSwitch = nil
         midWordClosed = false
 
-        // Switched in the middle: decided already. Double Shift after the space restores it as typed.
+        // Switched in the middle: decided already, and the keys after the switch typed what the new
+        // layout has for them. Double Shift after the space restores the word as typed.
         if let mid, let recent {
             lastOutcome = "исправлено посреди слова"
-            if boundary == .space, let original = layouts[mid.from].scalars(recent.strokes),
-               let shown = layouts[recent.layout].scalars(recent.strokes) {
-                var before = String(scalars: original), after = String(scalars: shown)
+            guard let original = layouts[mid.from].scalars(recent.strokes),
+                  let shown = layouts[recent.layout].scalars(recent.strokes) else { return false }
+            let word = String(scalars: original)
+            // Ended as an address, a file name or an identifier: back as typed ("ghbdtn.exe" is not
+            // "приветюучу"). Only English tokens, "руддщ123" is "hello123", and only when the
+            // converted one is no word: "gk.cs" is "плюсы".
+            if layouts[mid.from].language == .english && detector.isTechnical(original),
+               let to = layouts[recent.layout].language,
+               !detector.model(to).lexicon.contains(String(scalars: shown[..<Detector.trailingPunctuationStart(shown)]).lowercased()) {
+                var remove = recent.strokes.count, text = word
+                if let typed = mid.leadTyped {
+                    remove += 2
+                    text = typed + " " + text
+                }
+                guard apply(Replacement(remove: remove, text: text, boundary: boundary, switchTo: mid.from)) else { return false }
+                lastOutcome = "возвращено на границе слова: адрес, имя файла или идентификатор"
+                previous = boundary == .space
+                    ? Recent(strokes: recent.strokes, layout: mid.from, suffix: suffix,
+                             symbols: containsSymbols(recent.strokes, layout: mid.from)) : nil
+                earlier = nil
+                return true
+            }
+            if boundary == .space {
+                var before = word, after = String(scalars: shown)
                 if let typed = mid.leadTyped, let intended = mid.leadIntended {
                     before = typed + " " + before
                     after = intended + " " + after
                 }
                 if Self.canUndo(after) {
-                    undo = Edit(before: before, after: after, word: String(scalars: original), strokes: recent.strokes,
+                    undo = Edit(before: before, after: after, word: word, strokes: recent.strokes,
                                 layout: mid.from, suffix: suffix, automatic: true)
                 }
             }

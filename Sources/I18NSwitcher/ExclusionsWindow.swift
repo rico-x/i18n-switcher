@@ -26,38 +26,43 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
     // MARK: Layout
 
     private func build() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 440),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 440),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "i18n-switcher — исключения"
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 520, height: 300)
+        window.minSize = NSSize(width: 700, height: 300)
         window.delegate = self
         let content = window.contentView!
 
         let hint = NSTextField(wrappingLabelWithString:
             "Режим для приложения. «Без автоисправления» — слова не исправляются сами, ⇧⇧ работает. " +
-            "«Кодами клавиш» — текст набирается нажатиями, как с клавиатуры: для удалённых рабочих столов, " +
-            "виртуальных машин и игр. Приложения не из списка работают полностью.")
-        hint.frame = NSRect(x: 20, y: 380, width: 680, height: 48)
+            "«Исправлять» — «Только на границе слова»: здесь слово исправляется после пробела или Enter, даже если " +
+            "включено «Не дожидаясь пробела». «Кодами клавиш» — текст набирается нажатиями, как с клавиатуры: " +
+            "для удалённых рабочих столов, виртуальных машин и игр. Приложения не из списка работают полностью.")
+        hint.frame = NSRect(x: 20, y: 380, width: 860, height: 48)
         hint.autoresizingMask = [.width, .minYMargin]
         hint.textColor = .secondaryLabelColor
         content.addSubview(hint)
 
-        let scroll = NSScrollView(frame: NSRect(x: 20, y: 92, width: 680, height: 280))
+        let scroll = NSScrollView(frame: NSRect(x: 20, y: 92, width: 860, height: 280))
         scroll.autoresizingMask = [.width, .height]
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         let appColumn = NSTableColumn(identifier: .init("app"))
         appColumn.title = "Приложение"
-        appColumn.width = 330
+        appColumn.width = 300
         let modeColumn = NSTableColumn(identifier: .init("mode"))
         modeColumn.title = "Режим"
         modeColumn.width = 230
+        let timingColumn = NSTableColumn(identifier: .init("timing"))
+        timingColumn.title = "Исправлять"
+        timingColumn.width = 190
         let keycodeColumn = NSTableColumn(identifier: .init("keycode"))
         keycodeColumn.title = "Кодами клавиш"
         keycodeColumn.width = 100
         table.addTableColumn(appColumn)
         table.addTableColumn(modeColumn)
+        table.addTableColumn(timingColumn)
         table.addTableColumn(keycodeColumn)
         table.rowHeight = 30
         table.allowsMultipleSelection = true
@@ -81,13 +86,13 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
 
         let restore = NSButton(title: "Вернуть стандартный список", target: self, action: #selector(restore))
         restore.sizeToFit()
-        restore.frame.origin = NSPoint(x: 700 - restore.frame.width, y: 56)
+        restore.frame.origin = NSPoint(x: 880 - restore.frame.width, y: 56)
         restore.autoresizingMask = [.minXMargin, .maxYMargin]
         content.addSubview(restore)
 
         gamesBox.target = self
         gamesBox.action = #selector(toggleGames)
-        gamesBox.frame = NSRect(x: 20, y: 22, width: 680, height: 20)
+        gamesBox.frame = NSRect(x: 20, y: 22, width: 860, height: 20)
         gamesBox.autoresizingMask = [.width, .maxYMargin]
         content.addSubview(gamesBox)
 
@@ -97,7 +102,7 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     @objc private func reload() {
         guard window != nil else { return }
-        keys = Set(Exclusions.rules.keys).union(Exclusions.keycodeApps).sorted {
+        keys = Set(Exclusions.rules.keys).union(Exclusions.keycodeApps).union(Exclusions.timings.keys).sorted {
             Exclusions.display($0).name.localizedCaseInsensitiveCompare(Exclusions.display($1).name) == .orderedAscending
         }
         table.reloadData()
@@ -118,6 +123,22 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             box.tag = row
             return box
         }
+        if tableColumn?.identifier.rawValue == "timing" {
+            let popup = NSPopUpButton(frame: NSRect(x: 0, y: 3, width: 186, height: 24), pullsDown: false)
+            popup.controlSize = .small
+            popup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            for timing in CorrectionTiming.allCases {
+                popup.addItem(withTitle: timing.title)
+                popup.lastItem?.representedObject = timing.rawValue
+            }
+            popup.selectItem(at: CorrectionTiming.allCases.firstIndex(of: Exclusions.timing(forKey: key)) ?? 0)
+            // Only an app that works fully has corrections to time.
+            popup.isEnabled = (Exclusions.rules[key] ?? Exclusions.prefixMode(for: key) ?? .normal) == .normal
+            popup.tag = row
+            popup.target = self
+            popup.action = #selector(timingChanged)
+            return popup
+        }
         if tableColumn?.identifier.rawValue == "mode" {
             let popup = NSPopUpButton(frame: NSRect(x: 0, y: 3, width: 226, height: 24), pullsDown: false)
             popup.controlSize = .small
@@ -135,15 +156,15 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             return popup
         }
         let info = Exclusions.display(key)
-        let cell = NSTableCellView(frame: NSRect(x: 0, y: 0, width: 330, height: 30))
+        let cell = NSTableCellView(frame: NSRect(x: 0, y: 0, width: 300, height: 30))
         let image = NSImageView(frame: NSRect(x: 2, y: 4, width: 22, height: 22))
         image.image = info.icon
         let name = NSTextField(labelWithString: info.name)
-        name.frame = NSRect(x: 30, y: 13, width: 296, height: 16)
+        name.frame = NSRect(x: 30, y: 13, width: 266, height: 16)
         name.autoresizingMask = [.width]
         name.lineBreakMode = .byTruncatingTail
         let detail = NSTextField(labelWithString: info.detail)
-        detail.frame = NSRect(x: 30, y: 1, width: 296, height: 13)
+        detail.frame = NSRect(x: 30, y: 1, width: 266, height: 13)
         detail.autoresizingMask = [.width]
         detail.font = .systemFont(ofSize: 10)
         detail.textColor = .secondaryLabelColor
@@ -158,6 +179,12 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         guard sender.tag < keys.count, let raw = sender.selectedItem?.representedObject as? String,
               let mode = AppMode(rawValue: raw) else { return }
         Exclusions.setMode(mode, for: keys[sender.tag])
+    }
+
+    @objc private func timingChanged(_ sender: NSPopUpButton) {
+        guard sender.tag < keys.count, let raw = sender.selectedItem?.representedObject as? String,
+              let timing = CorrectionTiming(rawValue: raw) else { return }
+        Exclusions.setTiming(timing, for: keys[sender.tag])
     }
 
     @objc private func keycodeChanged(_ sender: NSButton) {

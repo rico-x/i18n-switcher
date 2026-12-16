@@ -656,7 +656,7 @@ final class KeyboardTap: @unchecked Sendable {
             engine.exceptions = state.wordExceptions
         }
         engine.autoSwitch = state.autoSwitch && state.appMode == .normal
-        engine.correctsMidWord = state.midWord
+        engine.correctsMidWord = state.midWord && !state.boundaryOnly
         // The system reported a layout: ours confirms the switch, any other one (⌃Space, the menu,
         // another app's layout) ends it, even with no key typed in between.
         if let own = ownSwitch, state.systemVersion != own.systemVersion {

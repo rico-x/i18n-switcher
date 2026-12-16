@@ -68,6 +68,29 @@ struct BundledDictionaryTests {
         #expect(token(typed, language) == nil)
     }
 
+    /// Abbreviations with their period stay: "vs." is not "мы.", "шт." is not "in.". Without the
+    /// period they are corrected as any other word.
+    @Test(arguments: [("vs.", Language.english), ("Jr.", .english), ("etc.", .english), ("e.g.", .english),
+                      ("шт.", .russian), ("Св.", .russian), ("гр.", .russian), ("руб.,", .russian)])
+    func keepsAbbreviations(_ typed: String, _ language: Language) {
+        #expect(token(typed, language) == nil)
+    }
+
+    @Test func abbreviationsNeedThePeriod() {
+        #expect(token("vs", .english) == "мы")
+        #expect(token("vs,", .english) == "мы,")
+    }
+
+    @Test(arguments: ["name@example.com", "file.exe", "max_value", "v2", "/etc/hosts", "fix/input", "C:\\Users", "README.md"])
+    func technicalTokens(_ token: String) {
+        #expect(detector.isTechnical(Array(token.unicodeScalars)))
+    }
+
+    @Test(arguments: ["ujlf/", "hello", "don't", "ghbdtn,", "привет", "Hello!", "e.g."])
+    func wordsAreNotTechnical(_ token: String) {
+        #expect(!detector.isTechnical(Array(token.unicodeScalars)))
+    }
+
     /// Fragments and abbreviations that are common words typed on the wrong layout are not English words.
     @Test(arguments: ["ns", "lf", "vs", "ll", "re"])
     func dropsCollidingFragments(_ word: String) {
@@ -195,6 +218,37 @@ struct MidWordTests {
         #expect(decide("ghbd", .fixtureUS, .fixtureRussianPC) == .switchNow)
         #expect(decide("вщтэ", .fixtureRussianPC, .fixtureUS) == .notYet) // "don'"
         #expect(decide("ghBD", .fixtureUS, .fixtureRussianPC) == .never)
+    }
+
+    /// A word switched in the middle that ends as an address, a file name or an identifier goes
+    /// back as typed at the boundary, with its layout; double Shift then converts it by hand.
+    @Test(arguments: ["ghbdtn.exe ", "ghbdtn@example.com ", "ghbdtn_123 ", "ghbdtn/src "])
+    mutating func technicalTokenGoesBackAtTheBoundary(_ typed: String) {
+        type(typed, on: Self.us)
+        #expect(shown == typed)
+        #expect(layout == Self.us)
+        #expect(corrections.count == 2)
+        #expect(corrections.last?.replacement.boundary == .space)
+    }
+
+    @Test mutating func technicalTokenCanBeConvertedByHand() {
+        type("ghbdtn.exe ", on: Self.us)
+        #expect(doubleShift())
+        #expect(shown == "приветюучу ")
+    }
+
+    /// The other way the token is English and stays converted: "руддщ123" is "hello123".
+    @Test mutating func englishIdentifierStaysConverted() {
+        layout = Self.ru
+        type("руддщ123 ", on: Self.ru)
+        #expect(shown == "hello123 ")
+        #expect(layout == Self.us)
+    }
+
+    /// Keys after the switch type what the new layout has for them, also at the end of the word.
+    @Test mutating func keysAfterTheSwitchFollowTheNewLayout() {
+        type("ghbdtn, ", on: Self.us)
+        #expect(shown == "приветб ")
     }
 
     @Test mutating func offByDefault() {

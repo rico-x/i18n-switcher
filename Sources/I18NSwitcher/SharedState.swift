@@ -56,6 +56,8 @@ struct SharedSnapshot {
     var paused = false
     /// Rule for the frontmost application.
     var appMode = AppMode.normal
+    /// The frontmost application corrects words at the space or Enter only.
+    var boundaryOnly = false
     var frontmostPID: pid_t = 0
     /// Bumped when another application becomes active.
     var appVersion = 0

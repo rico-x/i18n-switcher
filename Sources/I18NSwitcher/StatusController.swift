@@ -11,6 +11,8 @@ final class StatusController: NSObject {
         var appName: String?
         var appMode = AppMode.normal
         var keycodeTyping = false
+        /// The frontmost app corrects at the word boundary only.
+        var boundaryOnly = false
         var optionTap = true
         var shiftChord = true
         var caseHotkey = true
@@ -38,6 +40,7 @@ final class StatusController: NSObject {
     var onShowExclusions: (() -> Void)?
     var onShowWords: (() -> Void)?
     var onToggleKeycodes: (() -> Void)?
+    var onToggleBoundaryOnly: (() -> Void)?
     var onToggleOption: (() -> Void)?
     var onToggleChord: (() -> Void)?
     var onToggleCaseHotkey: (() -> Void)?
@@ -50,6 +53,7 @@ final class StatusController: NSObject {
     var onToggleMidWord: (() -> Void)?
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private var model = Model()
     private var shownImageKey = ""
     private var indicator = CursorIndicator.Options()
     private var layoutItems: [NSMenuItem] = []
@@ -62,6 +66,7 @@ final class StatusController: NSObject {
     private let exclusionsItem = NSMenuItem(title: "Исключения…", action: #selector(showExclusions), keyEquivalent: "")
     private let wordsItem = NSMenuItem(title: "Слова-исключения…", action: #selector(showWords), keyEquivalent: "")
     private let keycodesItem = NSMenuItem(title: "Вводить кодами клавиш", action: #selector(toggleKeycodes), keyEquivalent: "")
+    private let boundaryItem = NSMenuItem(title: "Только на границе слова", action: #selector(toggleBoundaryOnly), keyEquivalent: "")
     private let optionItem = NSMenuItem(title: "⌥ — как ⇧⇧", action: #selector(toggleOption), keyEquivalent: "")
     private let chordItem = NSMenuItem(title: "Левый + правый ⇧ — автопереключение", action: #selector(toggleChord), keyEquivalent: "")
     private let caseItem = NSMenuItem(title: "⌃⌥C — регистр выделения", action: #selector(toggleCaseHotkey), keyEquivalent: "")
@@ -86,7 +91,7 @@ final class StatusController: NSObject {
     override init() {
         super.init()
         for menuItem in [autoItem, pauseItem, accessItem, strictItem, syntheticItem, exclusionsItem, wordsItem,
-                         keycodesItem, optionItem, chordItem, secureItem, loginItem,
+                         keycodesItem, boundaryItem, optionItem, chordItem, secureItem, loginItem,
                          cursorItem, cursorSmallItem, cursorTypingItem, cursorEditableItem, perAppItem,
                          midWordItem, caseItem, translitItem] + styleItems {
             menuItem.target = self
@@ -98,6 +103,8 @@ final class StatusController: NSObject {
             appMenu.addItem(modeItem)
         }
         appMenu.addItem(.separator())
+        appMenu.addItem(boundaryItem)
+        boundaryItem.toolTip = "Здесь исправлять слова только после пробела или Enter, даже если включено «Не дожидаясь пробела»"
         appMenu.addItem(keycodesItem)
         keycodesItem.toolTip = "Для удалённых рабочих столов, виртуальных машин и приложений, которые не принимают символы"
         appItem.submenu = appMenu
@@ -173,6 +180,7 @@ final class StatusController: NSObject {
     }
 
     func update(_ model: Model) {
+        self.model = model
         let dimmed = model.paused || !model.hasAccess || model.appMode != .normal || !model.autoSwitch
         renderButton(model, dimmed: dimmed)
         updateLayouts(model)
@@ -194,7 +202,8 @@ final class StatusController: NSObject {
         pauseItem.state = model.paused ? .on : .off
         appItem.isHidden = model.appName == nil
         if let name = model.appName {
-            let suffix = model.appMode == .normal ? "" : model.appMode == .off ? " — отключено" : " — без автоисправления"
+            let suffix = model.appMode == .off ? " — отключено" : model.appMode == .manualOnly ? " — без автоисправления"
+                : model.boundaryOnly && model.midWord ? " — только на границе слова" : ""
             appItem.title = "В «\(name)»\(suffix)"
         }
         for modeItem in appMenu.items {
@@ -202,6 +211,9 @@ final class StatusController: NSObject {
         }
         accessItem.isHidden = model.hasAccess
         keycodesItem.state = model.keycodeTyping ? .on : .off
+        boundaryItem.state = model.boundaryOnly ? .on : .off
+        // Only an app that works fully has corrections to time.
+        boundaryItem.isEnabled = model.appMode == .normal
         optionItem.state = model.optionTap ? .on : .off
         chordItem.state = model.shiftChord ? .on : .off
         caseItem.state = model.caseHotkey ? .on : .off
@@ -323,6 +335,7 @@ final class StatusController: NSObject {
     @objc private func showExclusions() { onShowExclusions?() }
     @objc private func showWords() { onShowWords?() }
     @objc private func toggleKeycodes() { onToggleKeycodes?() }
+    @objc private func toggleBoundaryOnly() { onToggleBoundaryOnly?() }
     @objc private func toggleOption() { onToggleOption?() }
     @objc private func toggleChord() { onToggleChord?() }
     @objc private func toggleCaseHotkey() { onToggleCaseHotkey?() }
@@ -330,5 +343,18 @@ final class StatusController: NSObject {
     @objc private func showSecureInput() { onShowSecureInput?() }
     @objc private func setAppMode(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let mode = AppMode(rawValue: raw) { onSetAppMode?(mode) }
+    }
+}
+
+/// The menus enable their items themselves (`autoenablesItems`), so `isEnabled` set in `update`
+/// does not last: the items that depend on another choice are dimmed here.
+extension StatusController: NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem {
+        case midWordItem: model.autoSwitch
+        case boundaryItem: model.appMode == .normal
+        case cursorSmallItem, cursorTypingItem, cursorEditableItem: indicator.enabled
+        default: true
+        }
     }
 }
