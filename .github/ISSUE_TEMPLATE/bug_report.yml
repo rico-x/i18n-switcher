@@ -1,0 +1,61 @@
+name: Ошибка
+description: Слово не исправилось, исправилось зря, пропал или переставился символ
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Уязвимости — не сюда, а приватно: Security → Report a vulnerability.
+        Не вставляйте сюда пароли и личную переписку: для воспроизведения хватит тестового текста.
+  - type: textarea
+    id: what
+    attributes:
+      label: Что произошло
+      description: Что набирали (клавишами какой раскладки), что ожидали и что получилось.
+      placeholder: Набрал `ghbdtn ` в английской раскладке, ожидал «привет », осталось «ghbdtn ».
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести
+      placeholder: |
+        1. Открыть TextEdit
+        2. Включить английскую раскладку
+        3. Быстро набрать `ghbdtn rfr ltkf `
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Приложение, где это происходит
+      placeholder: Safari 26.2, Telegram, Sublime Text 4
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Версии i18n-switcher и macOS
+      placeholder: i18n-switcher 0.1.1, macOS 26.2, Apple Silicon
+    validations:
+      required: true
+  - type: input
+    id: layouts
+    attributes:
+      label: Раскладки
+      placeholder: ABC, Русская – ПК
+  - type: dropdown
+    id: build
+    attributes:
+      label: Сборка
+      options:
+        - Готовая сборка из Releases
+        - Собрана из исходников
+        - Собрана из исходников, вариант в песочнице
+  - type: textarea
+    id: stats
+    attributes:
+      label: Статистика
+      description: |
+        Отладка → Статистика… или `~/Library/Logs/i18n-switcher/stats.txt`. Самое полезное — разделы «Последние слова» и «Проверки поля». Набранного текста в файле нет.
+      render: text

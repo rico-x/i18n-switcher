@@ -18,7 +18,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Toolchain
         run: swift --version
@@ -40,5 +40,17 @@ jobs:
       - name: Sandbox bundle
         run: SANDBOX=1 ./scripts/build-app.sh
 
-      - name: Shell scripts
-        run: for file in scripts/*.sh .githooks/*; do bash -n "$file"; done
+  # Workflows and shell scripts, on Linux: quick and off the macOS queue.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -color
+
+      - name: shellcheck
+        run: shellcheck scripts/*.sh .githooks/*

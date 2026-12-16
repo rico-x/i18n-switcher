@@ -1,0 +1,22 @@
+name: Предложение
+description: Новая функция или изменение поведения
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу решает
+      description: Что неудобно сейчас и в какой ситуации.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Как это могло бы работать
+    validations:
+      required: true
+  - type: textarea
+    id: examples
+    attributes:
+      label: Примеры
+      description: Для правил распознавания — строки, которые должны и не должны меняться.

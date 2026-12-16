@@ -27,13 +27,13 @@ jobs:
     runs-on: ${{ inputs.runner || vars.RELEASE_RUNNER || 'macos-26' }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Xcode 26
         run: |
           # macos-15 images default to an older Xcode; the code needs Swift 6.2.
           if ! xcodebuild -version | grep -q '^Xcode 2[6-9]'; then
-            xcode=$(ls -d /Applications/Xcode_2[6-9]*.app | tail -n 1)
+            for xcode in /Applications/Xcode_2[6-9]*.app; do :; done   # the glob sorts: newest last
             sudo xcode-select -s "$xcode"
           fi
           xcodebuild -version
@@ -53,7 +53,7 @@ jobs:
           shasum -a 256 "$archive" > "$archive.sha256"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: i18n-switcher
           path: i18n-switcher-*.zip*
