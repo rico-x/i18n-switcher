@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Toolchain
+        run: swift --version
+
+      - name: Core tests
+        run: swift test
+
+      - name: Speed of the core
+        run: swift run -c release i18n-bench
+
+      - name: App bundle
+        run: |
+          ./scripts/build-app.sh
+          plutil -lint build/i18n-switcher.app/Contents/Info.plist
+          codesign --verify --strict build/i18n-switcher.app
+          test -s build/i18n-switcher.app/Contents/Resources/dict/en.i18nd
+          test -s build/i18n-switcher.app/Contents/Resources/dict/ru.i18nd
+
+      - name: Sandbox bundle
+        run: SANDBOX=1 ./scripts/build-app.sh
+
+      - name: Shell scripts
+        run: for file in scripts/*.sh .githooks/*; do bash -n "$file"; done

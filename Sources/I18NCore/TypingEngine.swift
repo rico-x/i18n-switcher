@@ -1,0 +1,570 @@
+/// macOS virtual key codes the engine cares about (ANSI positions).
+public enum MacKey {
+    public static let returnKey: UInt16 = 36
+    public static let tab: UInt16 = 48
+    public static let space: UInt16 = 49
+    public static let delete: UInt16 = 51
+    public static let escape: UInt16 = 53
+    public static let capsLock: UInt16 = 57
+    public static let keypadEnter: UInt16 = 76
+    public static let leftArrow: UInt16 = 123
+    /// Letter keys by position (ANSI): the same on every layout.
+    public static let c: UInt16 = 8
+    public static let t: UInt16 = 17
+
+    /// Shift, Control, Option, Command, Caps Lock, Fn.
+    @inline(__always)
+    public static func isModifier(_ code: UInt16) -> Bool { code >= 54 && code <= 63 }
+
+    /// Keys that move the caret or focus: arrows, Home/End, Page Up/Down, Tab, Esc,
+    /// Forward Delete, Help and F1–F20. The word context is lost after them.
+    @inline(__always)
+    public static func isNavigation(_ code: UInt16) -> Bool {
+        code < 128 && navigation[Int(code)]
+    }
+
+    private static let navigation: [Bool] = {
+        var table = [Bool](repeating: false, count: 128)
+        let codes: [UInt16] = [
+            48, 53, 114, 115, 116, 117, 119, 121, 123, 124, 125, 126,
+            122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
+        ]
+        for code in codes { table[Int(code)] = true }
+        return table
+    }()
+}
+
+public enum Boundary: Sendable, Equatable {
+    case space
+    case enter
+}
+
+/// A key press as the platform layer sees it.
+public struct KeyEventInfo: Sendable {
+    public var keyCode: UInt16
+    public var shift: Bool
+    public var capsLock: Bool
+    /// Command, Control or Option held: a shortcut, not typing.
+    public var shortcutModifier: Bool
+    /// Monotonic nanoseconds.
+    public var timestamp: UInt64
+
+    public init(keyCode: UInt16, shift: Bool = false, capsLock: Bool = false,
+                shortcutModifier: Bool = false, timestamp: UInt64) {
+        self.keyCode = keyCode
+        self.shift = shift
+        self.capsLock = capsLock
+        self.shortcutModifier = shortcutModifier
+        self.timestamp = timestamp
+    }
+}
+
+/// What the platform must do: delete `remove` characters, type `text`, then press
+/// `boundary` (the original boundary key is swallowed), and select layout `switchTo`.
+public struct Replacement: Sendable, Equatable {
+    public var remove: Int
+    public var text: String
+    public var boundary: Boundary?
+    public var switchTo: Int?
+    /// Shift+Left presses after the text: selects the converted selection again.
+    public var selectBack: Int
+
+    public init(remove: Int, text: String, boundary: Boundary?, switchTo: Int?, selectBack: Int = 0) {
+        self.remove = remove
+        self.text = text
+        self.boundary = boundary
+        self.switchTo = switchTo
+        self.selectBack = selectBack
+    }
+}
+
+/// Word buffer state machine.
+/// O(1) work per key; detection runs only at a word boundary.
+public struct TypingEngine: Sendable {
+    public static let lifetime: UInt64 = 15_000_000_000
+
+    public let detector: Detector
+    public var autoSwitch = true
+    /// Convert a one-letter word typed on the same wrong layout together with the next word.
+    public var convertsLeadingLetter = true
+    /// Correct a word in the middle, as soon as its start can only be the other language
+    /// (`Detector.switchesEarly`), instead of waiting for the space.
+    public var correctsMidWord = false
+    /// Lower-cased words, as typed, that are never corrected automatically.
+    public var exceptions: Set<String> = []
+    public private(set) var layouts: [KeyLayout] = []
+    /// Bumped on every context reset; lets the platform tie focus checks to a context.
+    public private(set) var contextGeneration: UInt64 = 0
+
+    private var counterpart: [Int?] = []
+    /// Every key typed since the last boundary: letters, punctuation and symbols. Auto-correction
+    /// takes it only while it is a word (`symbols` false); double Shift converts it in any case,
+    /// so "\"" typed for "@" on ЙЦУКЕН, or a whole e-mail address, can be fixed by hand.
+    private var strokes: [KeyStroke] = []
+    private var wordLayout: Int?
+    /// The token holds a key that is neither a letter nor ".,!?;:" in either layout.
+    private var symbols = false
+    /// A key without a character (Tab, Escape) or an over-long token: nothing to convert until the boundary.
+    private var invalid = false
+    private var previous: Recent?
+    /// The word before the current one, ended by exactly one space and left as typed. Survives
+    /// while the next word is typed, so a one-letter word typed on the same wrong layout is
+    /// converted together with it: "d Vjcrdt" -> "в Москве".
+    private var earlier: Recent?
+    private var undo: Edit?
+    private var lastInput: UInt64 = 0
+    private var rejected: String?
+    /// The word in the buffer was converted or restored by hand: auto-correction leaves it alone.
+    private var manualWord = false
+    /// The current word was switched to the other layout in the middle: from which layout, and the
+    /// one-letter word converted with it.
+    private struct MidSwitch: Sendable {
+        var from: Int
+        var leadTyped: String?
+        var leadIntended: String?
+    }
+    private var midSwitch: MidSwitch?
+    /// The current word can no longer be corrected in the middle (`MidWordDecision.never`).
+    private var midWordClosed = false
+    /// The current word in its layout and in the other one, reused on every key.
+    private var midSource: [Unicode.Scalar] = []
+    private var midTarget: [Unicode.Scalar] = []
+    /// Why the buffer was last dropped, and when (event time): for diagnostics only.
+    public private(set) var lastClear = "—"
+    /// What happened to the last word that ended or was dropped, for the statistics; counted by
+    /// `wordsFinished`. Never the word itself.
+    public private(set) var lastOutcome = "—"
+    public private(set) var wordsFinished = 0
+    private var lastClearAt: UInt64 = 0
+
+    private struct Recent: Sendable {
+        var strokes: [KeyStroke]
+        var layout: Int
+        var suffix: String
+        var symbols = false
+    }
+
+    private struct Edit: Sendable {
+        var before: String
+        var after: String
+        /// The corrected word as typed, for the exception list: `before` may also hold a leading letter.
+        var word: String
+        var strokes: [KeyStroke]
+        var layout: Int
+        var suffix: String
+        var automatic: Bool
+    }
+
+    public init(detector: Detector) {
+        self.detector = detector
+        strokes.reserveCapacity(Detector.maximumWordLength)
+        midSource.reserveCapacity(LanguageModel.prefixLimit)
+        midTarget.reserveCapacity(LanguageModel.prefixLimit)
+    }
+
+    public var currentWordLength: Int { strokes.count }
+    public var canUndo: Bool { undo != nil }
+
+    /// The word whose automatic correction the user has just undone with double Shift, once.
+    public mutating func takeRejected() -> String? {
+        defer { rejected = nil }
+        return rejected
+    }
+
+    /// Installs the enabled layouts; each one is paired with the first layout of the other language.
+    public mutating func setLayouts(_ layouts: [KeyLayout]) {
+        self.layouts = layouts
+        counterpart = layouts.map { layout in
+            guard let language = layout.language else { return nil }
+            return layouts.firstIndex { $0.language == language.opposite }
+        }
+        resetContext("список раскладок обновлён")
+    }
+
+    /// Index of the layout a correction switches to.
+    public func counterpart(of layout: Int) -> Int? {
+        layout < counterpart.count ? counterpart[layout] : nil
+    }
+
+    /// Focus, caret or application changed.
+    public mutating func resetContext(_ reason: String = "сброс контекста", now: UInt64 = 0) {
+        resetText(reason, now: now)
+        contextGeneration &+= 1
+    }
+
+    /// State of the buffer without its text, for a double Shift that found nothing.
+    public func diagnosis(now: UInt64) -> String {
+        func ago(_ time: UInt64) -> String { time == 0 ? "—" : "\((now &- time) / 1_000_000) мс назад" }
+        return "слово \(strokes.count) зн.\(invalid ? " (без символа)" : symbols ? " (со знаками)" : ""), предыдущее \(previous.map { "\($0.strokes.count) зн." } ?? "нет"), " +
+            "последняя клавиша \(ago(lastInput)), сброс: \(lastClear) \(ago(lastClearAt))"
+    }
+
+    /// Drops the buffer after the idle lifetime so typed text does not linger in memory.
+    public mutating func expire(now: UInt64) {
+        if lastInput != 0 && now &- lastInput > Self.lifetime {
+            resetText("пауза дольше 15 с", now: now)
+            lastInput = 0
+        }
+    }
+
+    /// Handles a key press. `layout` is the index of the active layout or nil if it is not one of `layouts`.
+    /// `apply` performs a replacement and reports success.
+    /// - Returns: true if the platform must swallow this key (it was re-sent as part of the replacement).
+    public mutating func keyDown(_ event: KeyEventInfo, layout: Int?,
+                                 apply: (Replacement) -> Bool) -> Bool {
+        let code = event.keyCode
+        if MacKey.isModifier(code) { return false }
+        if event.shortcutModifier || MacKey.isNavigation(code) {
+            resetContext(event.shortcutModifier ? "сочетание клавиш (kc \(code))" : "клавиша навигации (kc \(code))",
+                         now: event.timestamp)
+            return false
+        }
+        if lastInput != 0 && event.timestamp &- lastInput > Self.lifetime {
+            resetText("пауза дольше 15 с", now: event.timestamp)
+        }
+        lastInput = event.timestamp
+        undo = nil
+
+        guard let layout, layout < layouts.count, layouts[layout].language != nil else {
+            resetText("раскладка не из списка", now: event.timestamp)
+            return false
+        }
+        if let wordLayout, wordLayout != layout {
+            resetText("раскладка сменилась посреди слова", now: event.timestamp)
+        }
+
+        if code == MacKey.space || code == MacKey.returnKey || code == MacKey.keypadEnter {
+            return finishWord(code == MacKey.space ? .space : .enter, layout: layout,
+                              shift: event.shift, apply: apply)
+        }
+        previous = nil
+
+        if code == MacKey.delete {
+            if !invalid && !strokes.isEmpty {
+                strokes.removeLast()
+                if symbols { symbols = containsSymbols(strokes, layout: layout) }
+            }
+            if strokes.isEmpty {
+                earlier = nil
+                midSwitch = nil
+            }
+            midWordClosed = false
+            return false
+        }
+        if invalid { return false }
+
+        let stroke = KeyStroke(keyCode: code, shift: event.shift, capsLock: event.capsLock)
+        guard strokes.count < Detector.maximumWordLength, layouts[layout].scalar(stroke) != nil else {
+            invalid = true
+            strokes.removeAll(keepingCapacity: true)
+            return false
+        }
+        if !symbols && !isWordCharacter(stroke, layout: layout) { symbols = true }
+        wordLayout = layout
+        strokes.append(stroke)
+        if correctsMidWord && !midWordClosed && autoSwitch && !symbols && !manualWord && midSwitch == nil
+            && strokes.count >= detector.midWord.minimumLength {
+            return switchMidWord(layout: layout, apply: apply)
+        }
+        return false
+    }
+
+    /// Replaces the start of the word typed so far, with the key just pressed, by the other
+    /// layout's characters and switches the layout; the rest of the word follows on it.
+    private mutating func switchMidWord(layout: Int, apply: (Replacement) -> Bool) -> Bool {
+        guard strokes.count <= LanguageModel.prefixLimit, let other = counterpart[layout],
+              let from = layouts[layout].language, let to = layouts[other].language else {
+            midWordClosed = true
+            return false
+        }
+        midSource.removeAll(keepingCapacity: true)
+        midTarget.removeAll(keepingCapacity: true)
+        for stroke in strokes {
+            guard let typed = layouts[layout].scalar(stroke), let intended = layouts[other].scalar(stroke) else {
+                midWordClosed = true
+                return false
+            }
+            midSource.append(typed)
+            midTarget.append(intended)
+        }
+        switch detector.midWordDecision(source: midSource, from: from, target: midTarget, to: to) {
+        case .never:
+            midWordClosed = true
+            return false
+        case .notYet:
+            return false
+        case .switchNow:
+            break
+        }
+        let recent = Recent(strokes: strokes, layout: layout, suffix: "")
+        guard let rendered = render(recent), !blocksMidWord(rendered.source) else {
+            midWordClosed = true
+            return false
+        }
+        // The key just pressed has not reached the app: it is part of the new text.
+        var remove = strokes.count - 1
+        var text = String(scalars: rendered.target)
+        let lead = leadingLetter(earlier, before: recent, rendered: rendered)
+        if let (_, intended) = lead {
+            remove += 2
+            text = intended + " " + text
+        }
+        guard apply(Replacement(remove: remove, text: text, boundary: nil, switchTo: rendered.targetLayout)) else {
+            return false
+        }
+        midSwitch = MidSwitch(from: layout, leadTyped: lead?.0, leadIntended: lead?.1)
+        wordLayout = rendered.targetLayout
+        earlier = nil
+        undo = nil
+        return true
+    }
+
+    /// The start typed so far begins, or is begun by, a word the user keeps as typed.
+    private func blocksMidWord(_ source: [Unicode.Scalar]) -> Bool {
+        guard !exceptions.isEmpty else { return false }
+        let start = String(scalars: source).lowercased()
+        return exceptions.contains { $0.hasPrefix(start) || start.hasPrefix($0) }
+    }
+
+    /// Manual action (double Shift): undo the last correction, otherwise convert the
+    /// current word or the word before the last space.
+    public mutating func fixLast(now: UInt64, apply: (Replacement) -> Bool) -> Bool {
+        if lastInput == 0 || now &- lastInput > Self.lifetime {
+            if lastInput != 0 { resetText("пауза дольше 15 с", now: now) }
+            return false
+        }
+
+        // A word switched in the middle and still being typed: back to the layout it was typed on.
+        if let mid = midSwitch, !strokes.isEmpty, !invalid,
+           let original = layouts[mid.from].scalars(strokes) {
+            var remove = strokes.count
+            var text = String(scalars: original)
+            if let typed = mid.leadTyped {
+                remove += 2
+                text = typed + " " + text
+            }
+            guard apply(Replacement(remove: remove, text: text, boundary: nil, switchTo: mid.from)) else { return false }
+            rejected = Self.exceptionKey(original)
+            let typed = strokes
+            resetText("отмена исправления посреди слова", now: now)
+            keep(Recent(strokes: typed, layout: mid.from, suffix: ""))
+            return true
+        }
+
+        if let edit = undo {
+            let replacement = Replacement(remove: edit.after.count + edit.suffix.count,
+                                          text: edit.before + edit.suffix, boundary: nil, switchTo: edit.layout)
+            guard apply(replacement) else { return false }
+            if edit.automatic { rejected = Self.exceptionKey(edit.word.unicodeScalars) }
+            resetText("отмена исправления", now: now)
+            // The restored word stays a word: double Shift converts it again, also after a space.
+            keep(Recent(strokes: edit.strokes, layout: edit.layout, suffix: edit.suffix,
+                        symbols: containsSymbols(edit.strokes, layout: edit.layout)))
+            return true
+        }
+
+        let recent: Recent?
+        if !strokes.isEmpty && !invalid, let wordLayout {
+            recent = Recent(strokes: strokes, layout: wordLayout, suffix: "", symbols: symbols)
+        } else {
+            recent = previous
+        }
+        guard let recent, let rendered = render(recent) else { return false }
+
+        let source = String(scalars: rendered.source)
+        let converted = detector.convertToken(source: rendered.source, from: rendered.from,
+                                              target: rendered.target, to: rendered.to)
+        guard converted != source else { return false }
+        let replacement = Replacement(remove: recent.strokes.count + recent.suffix.count,
+                                      text: converted + recent.suffix, boundary: nil, switchTo: rendered.targetLayout)
+        guard apply(replacement) else { return false }
+        resetText("исправлено ⇧⇧", now: now)
+        keep(Recent(strokes: recent.strokes, layout: rendered.targetLayout, suffix: recent.suffix,
+                    symbols: containsSymbols(recent.strokes, layout: rendered.targetLayout)))
+        undo = Edit(before: source, after: converted, word: source, strokes: recent.strokes, layout: recent.layout,
+                    suffix: recent.suffix, automatic: false)
+        return true
+    }
+
+    /// Puts a word converted by hand back into the buffer, in the layout it now shows: as the
+    /// current word if the caret is right after it, otherwise as the word before the space.
+    private mutating func keep(_ word: Recent) {
+        if word.suffix.isEmpty {
+            strokes = word.strokes
+            wordLayout = word.layout
+            symbols = word.symbols
+            manualWord = true
+        } else {
+            previous = word
+        }
+    }
+
+    // MARK: Private
+
+    private mutating func finishWord(_ boundary: Boundary, layout: Int, shift: Bool,
+                                     apply: (Replacement) -> Bool) -> Bool {
+        // Shift held on the boundary key skips the word.
+        let eligible = !invalid && !strokes.isEmpty && !shift
+        if !strokes.isEmpty {
+            wordsFinished &+= 1
+            if !eligible { lastOutcome = shift ? "не исправляется: Shift на границе слова" : "не исправляется: клавиша вне слова" }
+        }
+        let suffix = boundary == .space ? " " : ""
+        let recent = eligible ? Recent(strokes: strokes, layout: wordLayout ?? layout, suffix: suffix, symbols: symbols) : nil
+        previous = boundary == .space ? recent : nil
+        let lead = earlier
+        earlier = boundary == .space && recent?.symbols == false ? recent : nil
+        strokes.removeAll(keepingCapacity: true)
+        wordLayout = nil
+        symbols = false
+        invalid = false
+        let manual = manualWord
+        manualWord = false
+        let mid = midSwitch
+        midSwitch = nil
+        midWordClosed = false
+
+        // Switched in the middle: decided already. Double Shift after the space restores it as typed.
+        if let mid, let recent {
+            lastOutcome = "исправлено посреди слова"
+            if boundary == .space, let original = layouts[mid.from].scalars(recent.strokes),
+               let shown = layouts[recent.layout].scalars(recent.strokes) {
+                var before = String(scalars: original), after = String(scalars: shown)
+                if let typed = mid.leadTyped, let intended = mid.leadIntended {
+                    before = typed + " " + before
+                    after = intended + " " + after
+                }
+                if Self.canUndo(after) {
+                    undo = Edit(before: before, after: after, word: String(scalars: original), strokes: recent.strokes,
+                                layout: mid.from, suffix: suffix, automatic: true)
+                }
+            }
+            return false
+        }
+
+        // Only words are corrected automatically; a token with symbols waits for double Shift.
+        guard let recent else { return false }
+        guard autoSwitch else { lastOutcome = "оставлено: автоисправление выключено"; return false }
+        guard !manual else { lastOutcome = "оставлено: слово возвращено ⇧⇧"; return false }
+        guard !recent.symbols else { lastOutcome = "оставлено: со знаками, только ⇧⇧"; return false }
+        guard let rendered = render(recent) else { lastOutcome = "оставлено: нет пары в другой раскладке"; return false }
+        guard !isException(rendered.source) else { lastOutcome = "оставлено: слово-исключение"; return false }
+        guard let corrected = detector.correctToken(source: rendered.source, from: rendered.from,
+                                                    target: rendered.target, to: rendered.to) else {
+            lastOutcome = "оставлено: словарь и модель за набранное"
+            return false
+        }
+
+        let word = String(scalars: rendered.source)
+        var before = word, after = corrected, remove = recent.strokes.count
+        if let (typed, intended) = leadingLetter(lead, before: recent, rendered: rendered) {
+            before = typed + " " + word
+            after = intended + " " + corrected
+            remove += 2
+        }
+        let replacement = Replacement(remove: remove, text: after, boundary: boundary, switchTo: rendered.targetLayout)
+        guard apply(replacement) else { lastOutcome = "не исправлено: замена отклонена"; return false }
+        lastOutcome = "исправлено"
+        previous = nil
+        earlier = nil
+        if boundary == .space && Self.canUndo(after) {
+            undo = Edit(before: before, after: after, word: word, strokes: recent.strokes,
+                        layout: recent.layout, suffix: suffix, automatic: true)
+        }
+        return true
+    }
+
+    /// A one-letter word right before the corrected one, typed on the same layout, that is a word
+    /// of the target language and not of the typed one: "d" before "Vjcrdt" is "в", "ш" before
+    /// "ерштл" is "i". "a" and "I" stay: "ф" and "ш" are not Russian words.
+    private func leadingLetter(_ lead: Recent?, before word: Recent, rendered: Rendered) -> (String, String)? {
+        guard convertsLeadingLetter, let lead, !lead.symbols, lead.strokes.count == 1, lead.layout == word.layout, lead.suffix == " ",
+              let letter = render(lead), letter.targetLayout == rendered.targetLayout,
+              let typed = letter.source.first, let intended = letter.target.first,
+              letter.from.isLetter(typed), letter.to.isLetter(intended) else { return nil }
+        let typedText = String(typed), intendedText = String(intended)
+        guard !detector.model(letter.from).lexicon.contains(typedText.lowercased()),
+              detector.model(letter.to).lexicon.contains(intendedText.lowercased()) else { return nil }
+        return (typedText, intendedText)
+    }
+
+    /// The typed word, without trailing punctuation, is on the exception list.
+    private func isException(_ source: [Unicode.Scalar]) -> Bool {
+        !exceptions.isEmpty && exceptions.contains(Self.exceptionKey(source))
+    }
+
+    /// Lower-cased word as typed, trailing non-letters dropped: "Ghbdtn," and "ghbdtn" match.
+    public static func exceptionKey<C: BidirectionalCollection>(_ scalars: C) -> String where C.Element == Unicode.Scalar {
+        var end = scalars.endIndex
+        while end > scalars.startIndex {
+            let previous = scalars.index(before: end)
+            if scalars[previous].properties.isAlphabetic { break }
+            end = previous
+        }
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars[..<end])
+        return String(view).lowercased()
+    }
+
+    private struct Rendered {
+        var source: [Unicode.Scalar]
+        var target: [Unicode.Scalar]
+        var from: Language
+        var to: Language
+        var targetLayout: Int
+    }
+
+    private func render(_ recent: Recent) -> Rendered? {
+        guard recent.layout < layouts.count, let targetLayout = counterpart[recent.layout],
+              let from = layouts[recent.layout].language, let to = layouts[targetLayout].language,
+              let source = layouts[recent.layout].scalars(recent.strokes),
+              let target = layouts[targetLayout].scalars(recent.strokes) else { return nil }
+        return Rendered(source: source, target: target, from: from, to: to, targetLayout: targetLayout)
+    }
+
+    @inline(__always)
+    private func isWordCharacter(_ stroke: KeyStroke, layout: Int) -> Bool {
+        guard let scalar = layouts[layout].scalar(stroke), let language = layouts[layout].language else { return false }
+        if language.isLetter(scalar) || Punctuation.isSentence(scalar) { return true }
+        // A key that types a letter or ".,!?;:" in the other layout: [ ] ; ' , . ` on US, and / & ^ $
+        // there, which are . ? : ; on ЙЦУКЕН ("ujlf/" is "года.").
+        guard let other = counterpart[layout], let otherScalar = layouts[other].scalar(stroke),
+              let otherLanguage = layouts[other].language else { return false }
+        return otherLanguage.isLetter(otherScalar) || Punctuation.isSentence(otherScalar)
+    }
+
+    private func containsSymbols(_ strokes: [KeyStroke], layout: Int) -> Bool {
+        strokes.contains { !isWordCharacter($0, layout: layout) }
+    }
+
+    private mutating func resetText(_ reason: String = "сброс", now: UInt64 = 0) {
+        if !strokes.isEmpty {
+            lastOutcome = "сброшено: " + reason
+            wordsFinished &+= 1
+        }
+        lastClear = reason
+        lastClearAt = now
+        manualWord = false
+        midSwitch = nil
+        midWordClosed = false
+        strokes.removeAll(keepingCapacity: true)
+        wordLayout = nil
+        symbols = false
+        invalid = false
+        previous = nil
+        earlier = nil
+        undo = nil
+    }
+
+    /// Text that one Backspace per character can remove reliably.
+    static func canUndo(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            if scalar.value > 0xFFFF { return false }
+            switch scalar.properties.generalCategory {
+            case .nonspacingMark, .spacingMark, .enclosingMark, .format: return false
+            default: continue
+            }
+        }
+        return true
+    }
+}

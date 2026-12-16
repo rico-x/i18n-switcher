@@ -1,0 +1,16 @@
+# Always in the English dictionary: terms that subtitles lack. One or more words per line.
+api apis cli gui url urls json yaml toml xml csv html css http https tcp udp dns dhcp ssh ssl tls vpn vlan vxlan
+bgp ospf lldp nfs smb iscsi raid lvm zfs btrfs ext4 sudo bash zsh shell grep sed awk curl wget rsync scp sftp tmux vim
+git github gitlab bitbucket repo repos commit commits rebase merge merged diff patch branch branches pull push fetch
+docker podman kubernetes kubectl k8s helm helmfile argocd ingress namespace namespaces pod pods configmap secret
+daemonset statefulset deployment deployments cronjob kubeconfig etcd containerd calico cilium metallb
+ansible playbook playbooks inventory terraform vagrant packer consul vault nomad
+nginx haproxy keepalived apache tomcat postgres postgresql mysql mariadb redis kafka zookeeper rabbitmq clickhouse
+mongodb elasticsearch opensearch kibana logstash grafana prometheus alertmanager loki tempo victoria vmagent
+zabbix telegraf influxdb ceph rados rbd cephfs radosgw opennebula proxmox vmware qemu kvm libvirt netbox
+systemd systemctl journalctl cron crontab ubuntu debian centos rhel alpine macos linux unix windows
+python golang rust swift kotlin java javascript typescript nodejs npm yarn pip venv
+jira confluence slack telegram zoom keepass
+deploy deployed redeploy rollback rollout hotfix backend frontend devops sre oncall runbook dashboard dashboards
+localhost hostname hostnames subnet subnets gateway firewall iptables nftables wireguard openvpn
+csh tcsh ksh fish kbps mbps gbps kib mib gib tib

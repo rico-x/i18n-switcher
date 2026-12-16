@@ -1,0 +1,480 @@
+import AppKit
+import I18NCore
+
+@main
+enum I18NSwitcherApp {
+    static func main() {
+        // Build helpers: scripts/make-icon.sh renders the icon with the same drawing code as the app.
+        let arguments = CommandLine.arguments
+        if let index = arguments.firstIndex(of: "--make-icon"), index + 1 < arguments.count {
+            do { try Flags.writeIconset(to: URL(fileURLWithPath: arguments[index + 1])) } catch { print(error); exit(1) }
+            exit(0)
+        }
+        if let index = arguments.firstIndex(of: "--indicator-demo") {
+            // Only the cursor indicator, no keyboard tap: prints its state for a few seconds.
+            let seconds = index + 1 < arguments.count ? Double(arguments[index + 1]) ?? 5 : 5
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            let indicator = CursorIndicator()
+            indicator.apply(CursorIndicator.Options(enabled: true, small: true))
+            indicator.setLabel("RU")
+            let start = Date()
+            var last = ""
+            Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+                // Printed when anything but the mouse position changes.
+                let state = indicator.debugState()
+                let key = state.components(separatedBy: " mouse=").first ?? state
+                if key != last {
+                    last = key
+                    print(String(format: "%.1f ", Date().timeIntervalSince(start)) + state)
+                    fflush(stdout)
+                }
+                if Date().timeIntervalSince(start) > seconds { exit(0) }
+            }
+            app.run()
+        }
+        if let index = arguments.firstIndex(of: "--ax-probe"), index + 1 < arguments.count {
+            _ = NSApplication.shared
+            try? (CursorIndicator().axProbe() + "\n").write(toFile: arguments[index + 1], atomically: true, encoding: .utf8)
+            exit(0)
+        }
+        if arguments.contains("--cursor-check") {
+            _ = NSApplication.shared
+            CursorIndicator.printShapeCheck(extra: arguments.drop { $0 != "--cursor-check" }.dropFirst().map { $0 })
+            exit(0)
+        }
+        if let index = arguments.firstIndex(of: "--preview-flags"), index + 1 < arguments.count {
+            do { try Flags.writeMenuBarPreview(to: URL(fileURLWithPath: arguments[index + 1])) } catch { print(error); exit(1) }
+            exit(0)
+        }
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let shared = SharedState()
+    private let metrics = Metrics()
+    private lazy var inputSources = InputSources(shared: shared, metrics: metrics)
+    private let status = StatusController()
+    private var tap: KeyboardTap?
+    private var activity: NSObjectProtocol?
+    private var retryTimer: Timer?
+    private var statsTimer: Timer?
+    private var selfTest: SelfTest?
+    private var frontApp: NSRunningApplication?
+    private lazy var exclusionsWindow = ExclusionsWindow()
+    private lazy var wordsWindow: WordsWindow = {
+        let window = WordsWindow()
+        window.onLearnChanged = { [weak self] learn in self?.shared.update { $0.learnFromUndo = learn } }
+        return window
+    }()
+    private let secureInput = SecureInputMonitor()
+    private let cursorIndicator = CursorIndicator()
+    /// Layout last used in each application, by bundle id (Settings.appLayouts, cached).
+    private lazy var appLayouts = Settings.appLayouts
+    private let selfTestMode = CommandLine.arguments.contains("--self-test")
+
+    private static let statsURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/i18n-switcher/stats.txt")
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // No App Nap: the layout switch is dispatched to the main thread and must run at once.
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "Instant keyboard layout correction")
+        Settings.register()
+        DispatchQueue.global(qos: .userInitiated).async { _ = Detector.app }
+        shared.update { state in
+            state.autoSwitch = Settings.autoSwitch
+            state.midWord = Settings.midWord
+            state.strictField = Settings.strictField
+            state.acceptSynthetic = Settings.acceptSynthetic
+            state.optionTap = Settings.optionTap
+            state.shiftChord = Settings.shiftChord
+            state.caseHotkey = Settings.caseHotkey
+            state.translitHotkey = Settings.translitHotkey
+            state.learnFromUndo = Settings.learnFromUndo
+            state.wordExceptions = Set(WordExceptions.words)
+            state.exceptionsVersion += 1
+        }
+
+        wireMenu()
+        inputSources.onChange = { [weak self] in
+            self?.rememberLayout()
+            self?.refreshStatus()
+        }
+        inputSources.start()
+        cursorIndicator.apply(Settings.cursorIndicator)
+
+        if selfTestMode {
+            runSelfTest()
+            return
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--copy-test"), index + 1 < CommandLine.arguments.count {
+            // Debug: ⌘A then the clipboard path in TextEdit showing the given file; nothing is
+            // posted unless that document is in front.
+            let file = (CommandLine.arguments[index + 1] as NSString).lastPathComponent
+            let url = SelfTest.reportURL.deletingLastPathComponent().appendingPathComponent("copytest.txt")
+            Thread.detachNewThread {
+                func finish(_ text: String, _ code: Int32) -> Never {
+                    try? text.write(to: url, atomically: true, encoding: .utf8)
+                    exit(code)
+                }
+                var ready = false
+                for _ in 0..<50 {
+                    if let front = DispatchQueue.main.sync(execute: { NSWorkspace.shared.frontmostApplication }),
+                       front.bundleIdentifier == "com.apple.TextEdit" {
+                        let app = AXUIElementCreateApplication(front.processIdentifier)
+                        var window: CFTypeRef?
+                        var document: CFTypeRef?
+                        if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success,
+                           let window, CFGetTypeID(window) == AXUIElementGetTypeID(),
+                           AXUIElementCopyAttributeValue(window as! AXUIElement, kAXDocumentAttribute as CFString,
+                                                         &document) == .success,
+                           let path = document as? String, path.hasSuffix(file) {
+                            ready = true
+                            break
+                        }
+                    }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                guard ready else { finish("TextEdit с документом \(file) не на переднем плане", 2) }
+                Clipboard.postShortcut(keyCode: 0) // ⌘A
+                Thread.sleep(forTimeInterval: 0.3)
+                let text = Clipboard.copySelection()
+                finish("copied=\(text.debugDescription)", 0)
+            }
+            return
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--probe"), index + 1 < CommandLine.arguments.count {
+            // Debug: what the field check sees in another app, e.g. an Electron one.
+            let pid = pid_t(CommandLine.arguments[index + 1]) ?? 0
+            let url = SelfTest.reportURL.deletingLastPathComponent().appendingPathComponent("probe.txt")
+            let probe = FocusProbe(metrics: metrics)
+            var lines = ["trusted=\(AXIsProcessTrusted())"]
+            for attempt in 1...3 {
+                lines.append("\(attempt): " + probe.describe(pid: pid))
+                lines.append("   " + probe.describeSelection(pid: pid))
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+            exit(0)
+        }
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            self?.activated(notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+        }
+        activated(NSWorkspace.shared.frontmostApplication)
+        NotificationCenter.default.addObserver(forName: Exclusions.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.applyRule()
+        }
+        NotificationCenter.default.addObserver(forName: WordExceptions.changed, object: nil, queue: .main) { [weak self] _ in
+            let words = Set(WordExceptions.words)
+            self?.shared.update { state in
+                state.wordExceptions = words
+                state.exceptionsVersion += 1
+            }
+        }
+        secureInput.onChange = { [weak self] in self?.refreshStatus() }
+        secureInput.start()
+
+        startTap(prompt: true)
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.writeStats(onlyIfChanged: true)
+        }
+        statsTimer?.tolerance = 10
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if !selfTestMode { writeStats(onlyIfChanged: false) }
+    }
+
+    /// Separate instance started by scripts/self-test.sh while the main one is stopped.
+    private func runSelfTest() {
+        func fail(_ reason: String, _ code: Int32) -> Never {
+            try? FileManager.default.createDirectory(at: SelfTest.reportURL.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            try? "ИТОГ: \(reason)".write(to: SelfTest.reportURL, atomically: true, encoding: .utf8)
+            exit(code)
+        }
+        guard AXIsProcessTrusted() else { fail("нет доступа к Универсальному доступу", 2) }
+        SelfTest.trace.enabled = true
+        let sources = inputSources
+        let tap = KeyboardTap(shared: shared, metrics: metrics, probe: FocusProbe(metrics: metrics),
+                              acceptsTestInput: true, notify: { notice in
+            DispatchQueue.main.async { SelfTest.notices.append(notice) }
+        }) { id, then in
+            DispatchQueue.main.async {
+                sources.select(id: id)
+                then?()
+            }
+        }
+        guard tap.start() else { fail("event tap не создан", 3) }
+        self.tap = tap
+        let pid = ProcessInfo.processInfo.processIdentifier
+        shared.update { state in
+            state.frontmostPID = pid
+            state.appMode = .normal
+            state.paused = false
+            state.autoSwitch = true
+            state.strictField = true
+            state.appVersion += 1
+        }
+        // ⌘C reaches a text view only as a menu key equivalent, as in any real app.
+        let edit = NSMenu(title: "Правка")
+        edit.addItem(withTitle: "Скопировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Выбрать все", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        // And ⌃⌘Space opens Emoji & Symbols, as the menu item of i18n-switcher presses it.
+        let emoji = edit.addItem(withTitle: "Эмодзи и символы",
+                                 action: #selector(NSApplication.orderFrontCharacterPalette(_:)), keyEquivalent: " ")
+        emoji.keyEquivalentModifierMask = [.control, .command]
+        let editItem = NSMenuItem(title: "Правка", action: nil, keyEquivalent: "")
+        editItem.submenu = edit
+        let mainMenu = NSMenu()
+        mainMenu.addItem(NSMenuItem(title: "i18n-switcher", action: nil, keyEquivalent: ""))
+        mainMenu.addItem(editItem)
+        NSApp.mainMenu = mainMenu
+        let test = SelfTest(inputSources: inputSources, shared: shared, metrics: metrics)
+        test.indicatorTypingTest = (begin: { [unowned self] in cursorIndicator.beginTypingTest() },
+                                    end: { [unowned self] in cursorIndicator.endTypingTest() })
+        test.indicatorProbe = { [unowned self] in
+            let state = cursorIndicator.selfCheck()
+            return (state.iBeam, state.arrow, state.hand, state.label, inputSources.currentLabel)
+        }
+        selfTest = test
+        test.run { code in exit(code) }
+    }
+
+    private func startTap(prompt: Bool) {
+        let trusted = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": prompt] as CFDictionary)
+        if trusted {
+            let sources = inputSources
+            let tap = KeyboardTap(shared: shared, metrics: metrics, probe: FocusProbe(metrics: metrics), notify: { notice in
+                DispatchQueue.main.async { [weak self] in self?.handle(notice) }
+            }) { id, then in
+                DispatchQueue.main.async {
+                    sources.select(id: id)
+                    then?()
+                }
+            }
+            if tap.start() {
+                self.tap = tap
+                retryTimer?.invalidate()
+                retryTimer = nil
+                log.notice("Event tap started")
+                refreshStatus()
+                return
+            }
+        }
+        refreshStatus()
+        if retryTimer == nil {
+            retryTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+                self?.startTap(prompt: false)
+            }
+        }
+    }
+
+    private func activated(_ app: NSRunningApplication?) {
+        guard let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        frontApp = app
+        restoreLayout(for: app)
+        let mode = Exclusions.mode(for: app)
+        let keycodes = Exclusions.usesKeycodes(app)
+        shared.update { state in
+            state.appMode = mode
+            state.keycodeTyping = keycodes
+            state.frontmostPID = app.processIdentifier
+            state.appVersion += 1
+        }
+        refreshStatus()
+    }
+
+    /// The layout now selected belongs to the frontmost application (typed, switched or corrected).
+    private func rememberLayout() {
+        guard Settings.layoutPerApp, !selfTestMode, let id = frontApp?.bundleIdentifier,
+              let layout = inputSources.currentID, appLayouts[id] != layout,
+              inputSources.entries.contains(where: { $0.id == layout }) else { return }
+        appLayouts[id] = layout
+        Settings.appLayouts = appLayouts
+    }
+
+    /// An application comes forward: give it back its layout. A new one keeps the current layout.
+    private func restoreLayout(for app: NSRunningApplication) {
+        guard Settings.layoutPerApp, !selfTestMode, let id = app.bundleIdentifier,
+              let layout = appLayouts[id], layout != inputSources.currentID else { return }
+        inputSources.select(id: layout)
+    }
+
+    private func handle(_ notice: TapNotice) {
+        switch notice {
+        case .toggleAutoSwitch:
+            Settings.autoSwitch.toggle()
+            shared.update { $0.autoSwitch = Settings.autoSwitch }
+            NSSound(named: Settings.autoSwitch ? "Tink" : "Pop")?.play()
+            refreshStatus()
+        case .rejected(let word):
+            WordExceptions.add(word)
+        }
+    }
+
+    /// Rules changed: apply them to the frontmost application at once.
+    private func applyRule() {
+        guard let app = frontApp else { return }
+        let mode = Exclusions.mode(for: app)
+        let keycodes = Exclusions.usesKeycodes(app)
+        shared.update { state in
+            state.appMode = mode
+            state.keycodeTyping = keycodes
+        }
+        refreshStatus()
+    }
+
+    private func wireMenu() {
+        status.onToggleAuto = { [weak self] in
+            Settings.autoSwitch.toggle()
+            self?.shared.update { $0.autoSwitch = Settings.autoSwitch }
+            self?.refreshStatus()
+        }
+        status.onTogglePause = { [weak self] in
+            self?.shared.update { $0.paused.toggle() }
+            self?.refreshStatus()
+        }
+        status.onToggleStrict = { [weak self] in
+            Settings.strictField.toggle()
+            self?.shared.update { $0.strictField = Settings.strictField }
+            self?.refreshStatus()
+        }
+        status.onToggleSynthetic = { [weak self] in
+            Settings.acceptSynthetic.toggle()
+            self?.shared.update { $0.acceptSynthetic = Settings.acceptSynthetic }
+            self?.refreshStatus()
+        }
+        status.onRequestAccess = {
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        status.onSetAppMode = { [weak self] mode in
+            guard let app = self?.frontApp, let id = app.bundleIdentifier else { return }
+            // Keep the list short: a choice equal to the default needs no entry.
+            if mode == Exclusions.defaultMode(for: app) {
+                Exclusions.removeRules([id])
+            } else {
+                Exclusions.setMode(mode, for: id)
+            }
+        }
+        status.onShowExclusions = { [weak self] in self?.exclusionsWindow.show() }
+        status.onShowWords = { [weak self] in self?.wordsWindow.show() }
+        status.onToggleKeycodes = { [weak self] in
+            guard let app = self?.frontApp, let id = app.bundleIdentifier else { return }
+            Exclusions.setKeycode(!Exclusions.usesKeycodes(app), for: id)
+        }
+        status.onToggleOption = { [weak self] in
+            Settings.optionTap.toggle()
+            self?.shared.update { $0.optionTap = Settings.optionTap }
+            self?.refreshStatus()
+        }
+        status.onToggleChord = { [weak self] in
+            Settings.shiftChord.toggle()
+            self?.shared.update { $0.shiftChord = Settings.shiftChord }
+            self?.refreshStatus()
+        }
+        status.onToggleCaseHotkey = { [weak self] in
+            Settings.caseHotkey.toggle()
+            self?.shared.update { $0.caseHotkey = Settings.caseHotkey }
+            self?.refreshStatus()
+        }
+        status.onToggleTranslitHotkey = { [weak self] in
+            Settings.translitHotkey.toggle()
+            self?.shared.update { $0.translitHotkey = Settings.translitHotkey }
+            self?.refreshStatus()
+        }
+        status.onShowSecureInput = { [weak self] in self?.secureInput.explain() }
+        status.onSetMenuBarStyle = { [weak self] style in self?.setMenuBarStyle(style) }
+        status.onSetIndicator = { [weak self] options in
+            Settings.cursorIndicator = options
+            self?.cursorIndicator.apply(options)
+            self?.refreshStatus()
+        }
+        status.onSelectLayout = { [weak self] id in self?.inputSources.select(id: id) }
+        status.onToggleMidWord = { [weak self] in
+            Settings.midWord.toggle()
+            self?.shared.update { $0.midWord = Settings.midWord }
+            self?.refreshStatus()
+        }
+        status.onToggleLayoutPerApp = { [weak self] in
+            Settings.layoutPerApp.toggle()
+            self?.rememberLayout()
+            self?.refreshStatus()
+        }
+        status.onShowStats = { [weak self] in
+            self?.writeStats(onlyIfChanged: false)
+            NSWorkspace.shared.open(Self.statsURL)
+        }
+    }
+
+    private func setMenuBarStyle(_ style: Settings.MenuBarStyle) {
+        if style == .hidden {
+            let alert = NSAlert()
+            alert.messageText = "Значок в строке меню будет скрыт"
+            alert.informativeText = "Чтобы вернуть его, запустите i18n-switcher ещё раз из Finder или Launchpad. "
+                + "Предупреждения (нет доступа, защищённый ввод) показываются и при скрытом значке."
+            alert.addButton(withTitle: "Скрыть")
+            alert.addButton(withTitle: "Отмена")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            Settings.menuBarStyleBeforeHide = Settings.menuBarStyle
+        }
+        Settings.menuBarStyle = style
+        refreshStatus()
+    }
+
+    /// Opening the app again (Finder, Launchpad, `open`) brings a hidden menu bar item back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if Settings.menuBarStyle == .hidden {
+            Settings.menuBarStyle = Settings.menuBarStyleBeforeHide
+            refreshStatus()
+        }
+        return false
+    }
+
+    private func refreshStatus() {
+        cursorIndicator.setLabel(inputSources.currentLabel)
+        let state = shared.read()
+        status.update(StatusController.Model(
+            label: inputSources.currentLabel, paused: state.paused, autoSwitch: state.autoSwitch,
+            hasAccess: tap != nil, appName: frontApp?.localizedName, appMode: state.appMode,
+            keycodeTyping: state.keycodeTyping, optionTap: state.optionTap, shiftChord: state.shiftChord,
+            caseHotkey: state.caseHotkey, translitHotkey: state.translitHotkey,
+            secureInputApp: secureInput.blockingApp,
+            strictField: state.strictField,
+            acceptSynthetic: state.acceptSynthetic,
+            menuBarStyle: Settings.menuBarStyle,
+            layoutName: inputSources.currentName,
+            layouts: inputSources.entries.map { ($0.id, $0.name) },
+            currentLayoutID: inputSources.currentID,
+            indicator: Settings.cursorIndicator,
+            layoutPerApp: Settings.layoutPerApp,
+            midWord: state.midWord))
+    }
+
+    private func writeStats(onlyIfChanged: Bool) {
+        guard var report = metrics.report(onlyIfChanged: onlyIfChanged) else { return }
+        let cursors = cursorIndicator.seenCursors
+        if !cursors.isEmpty {
+            report += "\n\nКурсоры, кроме системного I-beam (приложение: размер@точка/представлений → решение):\n"
+                + cursors.map { "  " + $0 }.joined(separator: "\n")
+        }
+        let directory = Self.statsURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? report.write(to: Self.statsURL, atomically: true, encoding: .utf8)
+    }
+}

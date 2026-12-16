@@ -1,0 +1,16 @@
+# Build output
+.build/
+build/
+.swiftpm/
+*.xcodeproj/
+DerivedData/
+*.zip
+
+# Downloaded and generated data (scripts/fetch-data.sh, scripts/make-tech-corpus.sh)
+data/raw/
+data/corpus/
+
+# Working notes
+docs/PLAN.md
+
+.DS_Store

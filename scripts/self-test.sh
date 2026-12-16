@@ -1,0 +1,33 @@
+#!/bin/bash
+# End-to-end self-test: stops the running instance, starts a test instance that types into
+# its own window through the real event tap, prints the report and restarts the app.
+#   SANDBOX=1  test the App Sandbox build (build/sandbox); the main build is restarted after.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+MAIN_APP=build/i18n-switcher.app
+APP=$MAIN_APP
+PATTERN='i18n-switcher.app/Contents/MacOS/i18n-switcher'
+REPORT="$HOME/Library/Logs/i18n-switcher/selftest.txt"
+if [[ "${SANDBOX:-0}" == 1 ]]; then
+    APP=build/sandbox/i18n-switcher.app
+    # A sandboxed app's home is its container.
+    REPORT="$HOME/Library/Containers/local.i18n-switcher/Data/Library/Logs/i18n-switcher/selftest.txt"
+fi
+
+[[ -d "$APP" ]] || SANDBOX=${SANDBOX:-0} ./scripts/build-app.sh
+
+was_running=0
+if pgrep -f "$PATTERN" >/dev/null; then
+    was_running=1
+    pkill -f "$PATTERN"
+    sleep 0.5
+fi
+
+rm -f "$REPORT"
+echo "Самопроверка идёт около двух с половиной минут: не трогайте клавиатуру и мышь, пока не появится строка ИТОГ." >&2
+open -n -W "$APP" --args --self-test || true
+
+if [[ -f "$REPORT" ]]; then cat "$REPORT"; echo; else echo "Отчёт не создан"; fi
+if [[ $was_running == 1 ]]; then sleep 1; open "$MAIN_APP"; fi
+grep -q '^ИТОГ: OK' "$REPORT" 2>/dev/null

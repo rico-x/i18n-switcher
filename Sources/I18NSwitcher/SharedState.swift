@@ -1,0 +1,59 @@
+import Foundation
+import I18NCore
+import os
+
+/// State the main thread publishes and the tap thread reads on every key.
+struct SharedSnapshot {
+    var layouts: [KeyLayout] = []
+    var layoutsVersion = 0
+    /// Index of the selected input source in `layouts`, nil for input methods we do not handle.
+    /// The tap sets it at once when it switches; the main thread when the system reports a change.
+    var current: Int?
+    /// The input source the system last reported (main thread only writes it).
+    var systemCurrent: Int?
+    /// Bumped on every report of the system, so the tap sees changes it did not make.
+    var systemVersion = 0
+    var autoSwitch = true
+    /// Auto-correction may act in the middle of a word.
+    var midWord = true
+    var paused = false
+    /// Rule for the frontmost application.
+    var appMode = AppMode.normal
+    var frontmostPID: pid_t = 0
+    /// Bumped when another application becomes active.
+    var appVersion = 0
+    var strictField = true
+    var acceptSynthetic = false
+    /// The frontmost app gets text as key presses in the target layout, not Unicode events.
+    var keycodeTyping = false
+    /// Gestures: a single Option tap acts like double Shift; both Shifts toggle auto-correction.
+    var optionTap = true
+    var shiftChord = true
+    /// ⌃⌥C cycles the case of the selection, ⌃⌥T transliterates it.
+    var caseHotkey = true
+    var translitHotkey = true
+    /// Undoing an automatic correction with double Shift adds the word to the exceptions.
+    var learnFromUndo = true
+    var wordExceptions: Set<String> = []
+    var exceptionsVersion = 0
+}
+
+final class SharedState: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock(initialState: SharedSnapshot())
+
+    func read() -> SharedSnapshot {
+        lock.withLockUnchecked { $0 }
+    }
+
+    func update(_ body: (inout SharedSnapshot) -> Void) {
+        lock.withLockUnchecked { body(&$0) }
+    }
+}
+
+/// Monotonic nanoseconds, the clock every component shares.
+@inline(__always)
+func monotonicNow() -> UInt64 {
+    clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+}
+
+let log = Logger(subsystem: "local.i18n-switcher", category: "core")

@@ -1,0 +1,23 @@
+#!/bin/bash
+# Refuses commits with build output, downloaded data, large files or things that look like secrets.
+# Enable once per clone: git config core.hooksPath .githooks
+set -euo pipefail
+
+status=0
+while IFS= read -r -d '' file; do
+    case "$file" in
+        .build/*|build/*|data/raw/*|data/corpus/*|*.zip)
+            echo "pre-commit: $file is build output or downloaded data" >&2; status=1; continue ;;
+    esac
+    [[ -f $file ]] || continue
+    size=$(wc -c < "$file" | tr -d ' ')
+    if (( size > 5 * 1024 * 1024 )); then
+        echo "pre-commit: $file is $((size / 1024 / 1024)) MB, over 5 MB" >&2; status=1
+    fi
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if git diff --cached -U0 --diff-filter=ACMR | grep -E '^\+' |
+    grep -E -q 'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|xox[abpr]-[A-Za-z0-9-]{10,}'; then
+    echo "pre-commit: the change contains something that looks like a token or a private key" >&2; status=1
+fi
+exit $status

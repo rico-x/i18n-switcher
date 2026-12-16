@@ -1,0 +1,48 @@
+name: Release
+
+# Push a tag vX.Y.Z to publish a release with a universal (arm64 + x86_64) app.
+# Run by hand (workflow_dispatch) to get the same archive as a build artifact only.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Core tests
+        run: swift test
+
+      - name: Build
+        id: build
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version=${GITHUB_REF_NAME#v}; else version=0.0.0; fi
+          VERSION=$version UNIVERSAL=1 ./scripts/build-app.sh
+          lipo -archs build/i18n-switcher.app/Contents/MacOS/i18n-switcher
+          archive=i18n-switcher-$version.zip
+          ditto -c -k --keepParent build/i18n-switcher.app "$archive"
+          shasum -a 256 "$archive" > "$archive.sha256"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: i18n-switcher
+          path: i18n-switcher-*.zip*
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ steps.build.outputs.archive }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ARCHIVE" "$ARCHIVE.sha256" \
+            --title "i18n-switcher $GITHUB_REF_NAME" \
+            --notes "Установка и первый запуск: README, раздел «Установка». Приложение подписано ad-hoc и не нотаризовано." \
+            --generate-notes

@@ -1,0 +1,192 @@
+/// A key event held back while a replacement is in flight.
+public struct HeldKey: Sendable, Equatable {
+    public var keyCode: UInt16
+    public var down: Bool
+    public var flags: UInt64
+    public var autorepeat: Bool
+    /// Arrival order of the original user event.
+    public var sequence: UInt32
+
+    public init(keyCode: UInt16, down: Bool, flags: UInt64, autorepeat: Bool, sequence: UInt32 = 0) {
+        self.keyCode = keyCode
+        self.down = down
+        self.flags = flags
+        self.autorepeat = autorepeat
+        self.sequence = sequence
+    }
+}
+
+/// Keeps user keys in order around synthetic replacements.
+///
+/// Posted events join the end of the system queue, so a key pressed while a replacement
+/// is in flight would reach the app before the replacement. User keys that arrive while
+/// injected or replayed events are pending are held and re-posted, sorted by arrival,
+/// once everything already posted has passed the tap.
+public struct KeySequencer: Sendable {
+    public private(set) var injectPending = 0
+    public private(set) var replayPending = 0
+    private var held: [HeldKey] = []
+    private var nextSequence: UInt32 = 1
+
+    public init() {}
+
+    public var isIdle: Bool { injectPending == 0 && replayPending == 0 && held.isEmpty }
+    public var heldCount: Int { held.count }
+
+    /// A fresh user key. Returns false if it was held.
+    public mutating func user(_ key: HeldKey) -> Bool {
+        var key = key
+        key.sequence = nextSequence
+        nextSequence &+= 1
+        if injectPending > 0 || replayPending > 0 || !held.isEmpty {
+            insert(key)
+            return false
+        }
+        return true
+    }
+
+    /// The platform posted `count` replacement events.
+    public mutating func injected(count: Int) {
+        injectPending += count
+    }
+
+    /// One of our replacement events passed the tap.
+    public mutating func injectedSeen() {
+        if injectPending > 0 { injectPending -= 1 }
+    }
+
+    /// One of our replayed keys passed the tap. Returns true to process it now, false if a
+    /// newer replacement was posted ahead of it and it has to be held again.
+    public mutating func replaySeen(_ key: HeldKey) -> Bool {
+        if replayPending > 0 { replayPending -= 1 }
+        if injectPending > 0 {
+            insert(key)
+            return false
+        }
+        return true
+    }
+
+    /// Keys to re-post now, in arrival order; empty while anything is still in flight.
+    public mutating func takeFlush() -> [HeldKey] {
+        guard injectPending == 0 && replayPending == 0 && !held.isEmpty else { return [] }
+        let keys = held
+        held.removeAll(keepingCapacity: true)
+        replayPending += keys.count
+        return keys
+    }
+
+    /// Our events did not come back in time (tap disabled, events dropped): stop waiting.
+    public mutating func timeout() {
+        injectPending = 0
+        replayPending = 0
+    }
+
+    private mutating func insert(_ key: HeldKey) {
+        if let last = held.last, last.sequence > key.sequence {
+            let index = held.firstIndex { $0.sequence > key.sequence } ?? held.endIndex
+            held.insert(key, at: index)
+        } else {
+            held.append(key)
+        }
+    }
+}
+
+/// Detects a double tap of Shift with no other key in between.
+public struct ShiftTapDetector: Sendable {
+    public var maximumTap: UInt64 = 300_000_000
+    public var maximumGap: UInt64 = 400_000_000
+    private var downAt: UInt64?
+    private var lastTapAt: UInt64?
+
+    public init() {}
+
+    /// Returns true when the second tap completes.
+    public mutating func flagsChanged(shift: Bool, otherModifiers: Bool, now: UInt64) -> Bool {
+        if otherModifiers {
+            interrupt()
+            return false
+        }
+        if shift {
+            if downAt == nil { downAt = now }
+            return false
+        }
+        guard let down = downAt else { return false }
+        downAt = nil
+        guard now &- down <= maximumTap else {
+            lastTapAt = nil
+            return false
+        }
+        if let last = lastTapAt, now &- last <= maximumGap {
+            lastTapAt = nil
+            return true
+        }
+        lastTapAt = now
+        return false
+    }
+
+    /// Any other key or a click cancels the gesture.
+    public mutating func interrupt() {
+        downAt = nil
+        lastTapAt = nil
+    }
+}
+
+/// Detects a single tap of a modifier (Option) with no other key or modifier in between.
+public struct SingleTapDetector: Sendable {
+    public var maximumTap: UInt64 = 300_000_000
+    private var downAt: UInt64?
+
+    public init() {}
+
+    /// Returns true when the tap completes.
+    public mutating func flagsChanged(pressed: Bool, otherModifiers: Bool, now: UInt64) -> Bool {
+        if otherModifiers {
+            downAt = nil
+            return false
+        }
+        if pressed {
+            if downAt == nil { downAt = now }
+            return false
+        }
+        guard let down = downAt else { return false }
+        downAt = nil
+        return now &- down <= maximumTap
+    }
+
+    public mutating func interrupt() {
+        downAt = nil
+    }
+}
+
+/// Detects Left Shift + Right Shift held together and released with no key in between.
+public struct ShiftChordDetector: Sendable {
+    private var held = false
+    private var both = false
+    private var spoiled = false
+
+    public init() {}
+
+    /// Device-dependent Shift bits of the event flags. Returns true when the chord completes.
+    public mutating func flagsChanged(left: Bool, right: Bool, otherModifiers: Bool) -> Bool {
+        if left || right {
+            held = true
+            if left && right { both = true }
+            if otherModifiers { spoiled = true }
+            return false
+        }
+        defer {
+            held = false
+            both = false
+            spoiled = false
+        }
+        return held && both && !spoiled && !otherModifiers
+    }
+
+    /// True while both Shift keys are down: the plain Shift gestures must stand aside.
+    public var isChord: Bool { both }
+
+    /// A key or a click while Shift is held: it was typing, not a gesture.
+    public mutating func interrupt() {
+        if held { spoiled = true }
+    }
+}

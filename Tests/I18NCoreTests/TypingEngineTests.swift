@@ -1,0 +1,609 @@
+import Testing
+@testable import I18NCore
+
+/// Simulated typing through the state machine with US (0) and Russian - PC (1) layouts.
+struct TypingEngineTests {
+    static let us = 0, ru = 1
+
+    final class Recorder {
+        var applied: [Replacement] = []
+        var accept = true
+    }
+
+    struct Harness {
+        var engine = TypingEngine(detector: .builtin)
+        let recorder = Recorder()
+        var clock: UInt64 = 1_000_000_000
+        var layout = TypingEngineTests.us
+
+        init() {
+            engine.setLayouts([.fixtureUS, .fixtureRussianPC])
+        }
+
+        /// Types `text` in the current layout; returns which keys were swallowed.
+        @discardableResult
+        mutating func type(_ text: String, shiftOnBoundary: Bool = false) -> [Bool] {
+            let keyLayout = engine.layouts[layout]
+            var swallowed: [Bool] = []
+            for scalar in text.unicodeScalars {
+                let stroke: KeyStroke
+                if scalar == "\n" {
+                    stroke = KeyStroke(keyCode: MacKey.returnKey, shift: false)
+                } else {
+                    stroke = keyLayout.stroke(for: scalar)!
+                }
+                let isBoundary = stroke.keyCode == MacKey.space || stroke.keyCode == MacKey.returnKey
+                swallowed.append(press(stroke.keyCode, shift: stroke.shift || (isBoundary && shiftOnBoundary)))
+            }
+            return swallowed
+        }
+
+        @discardableResult
+        mutating func press(_ keyCode: UInt16, shift: Bool = false, shortcut: Bool = false) -> Bool {
+            clock += 80_000_000
+            let recorder = self.recorder
+            let event = KeyEventInfo(keyCode: keyCode, shift: shift, shortcutModifier: shortcut, timestamp: clock)
+            let swallowed = engine.keyDown(event, layout: layout) { replacement in
+                recorder.applied.append(replacement)
+                return recorder.accept
+            }
+            if swallowed, let target = recorder.applied.last?.switchTo { layout = target }
+            return swallowed
+        }
+
+        mutating func doubleShift() -> Bool {
+            clock += 300_000_000
+            let recorder = self.recorder
+            let done = engine.fixLast(now: clock) { replacement in
+                recorder.applied.append(replacement)
+                return recorder.accept
+            }
+            if done, let target = recorder.applied.last?.switchTo { layout = target }
+            return done
+        }
+    }
+
+    @Test func correctsOnSpaceAndSwitchesLayout() {
+        var h = Harness()
+        let swallowed = h.type("ghbdtn ")
+        #expect(swallowed.last == true)
+        #expect(h.recorder.applied == [Replacement(remove: 6, text: "привет", boundary: .space, switchTo: Self.ru)])
+        #expect(h.layout == Self.ru)
+    }
+
+    @Test func correctsOnEnter() {
+        var h = Harness()
+        h.type("ghbdtn\n")
+        #expect(h.recorder.applied == [Replacement(remove: 6, text: "привет", boundary: .enter, switchTo: Self.ru)])
+    }
+
+    @Test func continuesInNewLayout() {
+        var h = Harness()
+        h.type("ghbdtn ")
+        h.type("как ")
+        #expect(h.recorder.applied.count == 1)
+        h.layout = Self.ru
+        h.type("ьщктштп ")
+        #expect(h.recorder.applied.last?.text == "morning")
+        #expect(h.recorder.applied.last?.switchTo == Self.us)
+    }
+
+    @Test func doubleShiftUndoesCorrection() {
+        var h = Harness()
+        h.type("ghbdtn ")
+        let r1 = h.doubleShift()
+        #expect(r1)
+        #expect(h.recorder.applied.last == Replacement(remove: 7, text: "ghbdtn ", boundary: nil, switchTo: Self.us))
+    }
+
+    @Test func doubleShiftConvertsCurrentWord() {
+        var h = Harness()
+        h.type("ghbdtn")
+        let r2 = h.doubleShift()
+        #expect(r2)
+        #expect(h.recorder.applied.last == Replacement(remove: 6, text: "привет", boundary: nil, switchTo: Self.ru))
+        // A second double Shift restores the original.
+        let r3 = h.doubleShift()
+        #expect(r3)
+        #expect(h.recorder.applied.last == Replacement(remove: 6, text: "ghbdtn", boundary: nil, switchTo: Self.us))
+    }
+
+    @Test func doubleShiftConvertsUnknownPreviousWord() {
+        var h = Harness()
+        h.type("ker ")
+        #expect(h.recorder.applied.isEmpty)
+        let r4 = h.doubleShift()
+        #expect(r4)
+        #expect(h.recorder.applied.last == Replacement(remove: 4, text: "лук ", boundary: nil, switchTo: Self.ru))
+    }
+
+    @Test func shiftOnBoundarySkips() {
+        var h = Harness()
+        h.type("ghbdtn ", shiftOnBoundary: true)
+        #expect(h.recorder.applied.isEmpty)
+    }
+
+    @Test func digitsAndSymbolsInvalidateWord() {
+        var h = Harness()
+        h.type("ghbdtn123 ")
+        h.type("a@ghbdtn ")
+        #expect(h.recorder.applied.isEmpty)
+    }
+
+    @Test func backspaceEditsWord() {
+        var h = Harness()
+        h.type("ghbdtnn")
+        h.press(MacKey.delete)
+        h.type(" ")
+        #expect(h.recorder.applied.last?.text == "привет")
+    }
+
+    @Test func navigationAndShortcutsResetWord() {
+        var h = Harness()
+        h.type("ghb")
+        h.press(123) // left arrow
+        h.type("dtn ")
+        h.type("ghb")
+        h.press(8, shortcut: true) // Cmd+C
+        h.type("dtn ")
+        #expect(h.recorder.applied.isEmpty)
+    }
+
+    @Test func layoutChangeMidWordResets() {
+        var h = Harness()
+        h.type("ghb")
+        h.layout = Self.ru
+        h.type("вет ")
+        #expect(h.recorder.applied.isEmpty)
+    }
+
+    @Test func idleLifetimeDropsWord() {
+        var h = Harness()
+        h.type("ghbdtn")
+        h.clock += TypingEngine.lifetime + 1
+        let r5 = h.doubleShift()
+        #expect(!r5)
+    }
+
+    @Test func rejectedReplacementKeepsPreviousWord() {
+        var h = Harness()
+        h.recorder.accept = false
+        let swallowed = h.type("ghbdtn ")
+        #expect(swallowed.last == false)
+        h.recorder.accept = true
+        let r6 = h.doubleShift()
+        #expect(r6)
+        #expect(h.recorder.applied.last == Replacement(remove: 7, text: "привет ", boundary: nil, switchTo: Self.ru))
+    }
+
+    @Test func autoSwitchOffStillAllowsManualFix() {
+        var h = Harness()
+        h.engine.autoSwitch = false
+        h.type("ghbdtn ")
+        #expect(h.recorder.applied.isEmpty)
+        let r7 = h.doubleShift()
+        #expect(r7)
+    }
+}
+
+struct LeadingLetterTests {
+    typealias H = TypingEngineTests.Harness
+
+    @Test func convertsLetterBeforeCorrectedWord() {
+        var h = H()
+        h.type("d ghbdtn ")
+        #expect(h.recorder.applied == [Replacement(remove: 8, text: "в привет", boundary: .space, switchTo: TypingEngineTests.ru)])
+    }
+
+    @Test func russianLetterBeforeEnglishWord() {
+        var h = H()
+        h.layout = TypingEngineTests.ru
+        h.type("ш ерштл ")
+        #expect(h.recorder.applied == [Replacement(remove: 7, text: "i think", boundary: .space, switchTo: TypingEngineTests.us)])
+    }
+
+    @Test func keepsWordsOfTheTypedLanguage() {
+        var h = H()
+        h.type("a ghbdtn ")
+        #expect(h.recorder.applied.map(\.text) == ["привет"])
+        #expect(h.recorder.applied.first?.remove == 6)
+    }
+
+    @Test func onlyRightBeforeTheWord() {
+        var h = H()
+        h.type("d  ghbdtn ")
+        #expect(h.recorder.applied.map(\.remove) == [6])
+    }
+
+    @Test func undoRestoresBothAndReportsTheWord() {
+        var h = H()
+        h.type("d ghbdtn ")
+        let undone = h.doubleShift()
+        #expect(undone)
+        #expect(h.recorder.applied.last == Replacement(remove: 9, text: "d ghbdtn ", boundary: nil, switchTo: TypingEngineTests.us))
+        #expect(h.engine.takeRejected() == "ghbdtn")
+    }
+
+    @Test func russianPeriodKeyIsPartOfTheWord() {
+        var h = H()
+        h.type("ghbdtn/ ")
+        #expect(h.recorder.applied == [Replacement(remove: 7, text: "привет.", boundary: .space, switchTo: TypingEngineTests.ru)])
+    }
+}
+
+struct RepeatedDoubleShiftTests {
+    @Test func previousWordInManualMode() {
+        var h = TypingEngineTests.Harness()
+        h.engine.autoSwitch = false
+        h.type("ghbdtn ")
+        let done = h.doubleShift()
+        #expect(done)
+        #expect(h.recorder.applied.last == Replacement(remove: 7, text: "привет ", boundary: nil, switchTo: TypingEngineTests.ru))
+    }
+
+    /// The case from Sublime: fix, undo, space, double Shift again.
+    @Test func wordSurvivesUndoAndSpace() {
+        var h = TypingEngineTests.Harness()
+        h.engine.autoSwitch = false
+        h.type("ghbdtn")
+        let fixed = h.doubleShift()
+        let undone = h.doubleShift()
+        h.type(" ")
+        let again = h.doubleShift()
+        #expect(fixed && undone && again)
+        #expect(h.recorder.applied.last == Replacement(remove: 7, text: "привет ", boundary: nil, switchTo: TypingEngineTests.ru))
+        #expect(h.layout == TypingEngineTests.ru)
+    }
+
+    @Test func doubleShiftTogglesIndefinitely() {
+        var h = TypingEngineTests.Harness()
+        h.type("ghbdtn")
+        let results = (0..<4).map { _ in h.doubleShift() }
+        #expect(results == [true, true, true, true])
+        #expect(h.recorder.applied.map(\.text) == ["привет", "ghbdtn", "привет", "ghbdtn"])
+    }
+
+    @Test func fixedWordAfterSpaceTogglesBack() {
+        var h = TypingEngineTests.Harness()
+        h.engine.autoSwitch = false
+        h.type("ghbdtn ")
+        let fixed = h.doubleShift()
+        h.type("") // nothing typed in between
+        let undone = h.doubleShift()
+        let again = h.doubleShift()
+        #expect(fixed && undone && again)
+        #expect(h.recorder.applied.map(\.text) == ["привет ", "ghbdtn ", "привет "])
+    }
+
+    @Test func restoredWordIsNotAutoCorrected() {
+        var h = TypingEngineTests.Harness()
+        h.type("ghbdtn")
+        let fixed = h.doubleShift()
+        let undone = h.doubleShift()
+        let swallowed = h.type(" ")
+        #expect(fixed && undone)
+        #expect(swallowed == [false])
+        #expect(h.recorder.applied.count == 2)
+    }
+
+    @Test func typingContinuesAfterFix() {
+        var h = TypingEngineTests.Harness()
+        h.type("ghbdtn")
+        let fixed = h.doubleShift()
+        h.type("ик")
+        let again = h.doubleShift()
+        #expect(fixed && again)
+        #expect(h.recorder.applied.last?.remove == 8)
+        #expect(h.recorder.applied.last?.text == "ghbdtnbr")
+    }
+}
+
+struct WordExceptionTests {
+    @Test func exceptionIsNotCorrected() {
+        var h = TypingEngineTests.Harness()
+        h.engine.exceptions = ["ghbdtn"]
+        let swallowed = h.type("ghbdtn ")
+        #expect(swallowed.last == false)
+        #expect(h.recorder.applied.isEmpty)
+    }
+
+    @Test func exceptionMatchesWithTrailingPunctuation() {
+        var h = TypingEngineTests.Harness()
+        h.engine.exceptions = ["ghbdtn"]
+        h.type("Ghbdtn! ")
+        #expect(h.recorder.applied.isEmpty)
+    }
+
+    @Test func manualFixStillWorksOnException() {
+        var h = TypingEngineTests.Harness()
+        h.engine.exceptions = ["ghbdtn"]
+        h.type("ghbdtn")
+        let done = h.doubleShift()
+        #expect(done)
+        #expect(h.recorder.applied.last?.text == "привет")
+    }
+
+    @Test func undoOfAutomaticCorrectionIsReportedOnce() {
+        var h = TypingEngineTests.Harness()
+        h.type("ghbdtn ")
+        let undone = h.doubleShift()
+        #expect(undone)
+        let first = h.engine.takeRejected()
+        let second = h.engine.takeRejected()
+        #expect(first == "ghbdtn")
+        #expect(second == nil)
+    }
+
+    @Test func exceptionKeyDropsTrailingPunctuation() {
+        #expect(TypingEngine.exceptionKey("Ghbdtn,!".unicodeScalars) == "ghbdtn")
+        #expect(TypingEngine.exceptionKey("ok".unicodeScalars) == "ok")
+        #expect(TypingEngine.exceptionKey("...".unicodeScalars) == "")
+    }
+
+    @Test func undoReportsWordWithoutPunctuation() {
+        var h = TypingEngineTests.Harness()
+        h.type("ghbdtn, ")
+        #expect(h.recorder.applied.first?.text == "привет,")
+        let undone = h.doubleShift()
+        #expect(undone)
+        let rejected = h.engine.takeRejected()
+        #expect(rejected == "ghbdtn")
+    }
+
+    @Test func undoOfManualFixIsNotReported() {
+        var h = TypingEngineTests.Harness()
+        h.type("ghbdtn")
+        let fixed = h.doubleShift()
+        let undone = h.doubleShift()
+        #expect(fixed && undone)
+        let rejected = h.engine.takeRejected()
+        #expect(rejected == nil)
+    }
+}
+
+struct GestureDetectorTests {
+    @Test func singleOptionTap() {
+        var d = SingleTapDetector()
+        let down = d.flagsChanged(pressed: true, otherModifiers: false, now: 0)
+        let up = d.flagsChanged(pressed: false, otherModifiers: false, now: 100_000_000)
+        #expect(!down && up)
+    }
+
+    @Test func optionHeldForShortcutIsNoTap() {
+        var d = SingleTapDetector()
+        _ = d.flagsChanged(pressed: true, otherModifiers: false, now: 0)
+        d.interrupt()
+        let up = d.flagsChanged(pressed: false, otherModifiers: false, now: 100_000_000)
+        #expect(!up)
+    }
+
+    @Test func slowOptionIsNoTap() {
+        var d = SingleTapDetector()
+        _ = d.flagsChanged(pressed: true, otherModifiers: false, now: 0)
+        let up = d.flagsChanged(pressed: false, otherModifiers: false, now: 400_000_000)
+        #expect(!up)
+    }
+
+    @Test func bothShiftsMakeChord() {
+        var d = ShiftChordDetector()
+        let a = d.flagsChanged(left: true, right: false, otherModifiers: false)
+        let b = d.flagsChanged(left: true, right: true, otherModifiers: false)
+        let c = d.flagsChanged(left: false, right: true, otherModifiers: false)
+        let done = d.flagsChanged(left: false, right: false, otherModifiers: false)
+        #expect(!a && !b && !c && done)
+    }
+
+    @Test func oneShiftIsNoChord() {
+        var d = ShiftChordDetector()
+        _ = d.flagsChanged(left: true, right: false, otherModifiers: false)
+        let done = d.flagsChanged(left: false, right: false, otherModifiers: false)
+        #expect(!done)
+    }
+
+    @Test func typingWithBothShiftsIsNoChord() {
+        var d = ShiftChordDetector()
+        _ = d.flagsChanged(left: true, right: false, otherModifiers: false)
+        d.interrupt()
+        _ = d.flagsChanged(left: true, right: true, otherModifiers: false)
+        let done = d.flagsChanged(left: false, right: false, otherModifiers: false)
+        #expect(!done)
+    }
+}
+
+struct KeySequencerTests {
+    func key(_ code: UInt16) -> HeldKey { HeldKey(keyCode: code, down: true, flags: 0, autorepeat: false) }
+
+    @Test func passesWhenIdle() {
+        var s = KeySequencer()
+        let r8 = s.user(key(1))
+        #expect(r8)
+        #expect(s.isIdle)
+    }
+
+    @Test func holdsKeysUntilInjectionPasses() {
+        var s = KeySequencer()
+        s.injected(count: 3)
+        let r9 = s.user(key(1))
+        #expect(!r9)
+        let r10 = s.user(key(2))
+        #expect(!r10)
+        s.injectedSeen(); s.injectedSeen()
+        let r11 = s.takeFlush()
+        #expect(r11.isEmpty)
+        s.injectedSeen()
+        let flushed = s.takeFlush()
+        #expect(flushed.map(\.keyCode) == [1, 2])
+        #expect(s.replayPending == 2)
+        // A new user key waits behind the replays.
+        let r12 = s.user(key(3))
+        #expect(!r12)
+        let r13 = s.replaySeen(flushed[0])
+        #expect(r13)
+        let r14 = s.replaySeen(flushed[1])
+        #expect(r14)
+        let r15 = s.takeFlush()
+        #expect(r15.map(\.keyCode) == [3])
+    }
+
+    @Test func replayBehindNewInjectionIsHeldInOrder() {
+        var s = KeySequencer()
+        s.injected(count: 1)
+        _ = s.user(key(1)) // space that will trigger a new correction
+        _ = s.user(key(2))
+        s.injectedSeen()
+        let flushed = s.takeFlush()
+        let r16 = s.replaySeen(flushed[0])
+        #expect(r16)
+        s.injected(count: 2) // replayed space caused another replacement
+        _ = s.user(key(3))
+        let r17 = s.replaySeen(flushed[1])
+        #expect(!r17)
+        s.injectedSeen(); s.injectedSeen()
+        let r18 = s.takeFlush()
+        #expect(r18.map(\.keyCode) == [2, 3])
+    }
+
+    @Test func timeoutReleasesHeldKeys() {
+        var s = KeySequencer()
+        s.injected(count: 4)
+        _ = s.user(key(1))
+        s.timeout()
+        let r19 = s.takeFlush()
+        #expect(r19.map(\.keyCode) == [1])
+    }
+}
+
+struct ShiftTapDetectorTests {
+    @Test func detectsDoubleTap() {
+        var d = ShiftTapDetector()
+        let ms: UInt64 = 1_000_000
+        let r20 = d.flagsChanged(shift: true, otherModifiers: false, now: 0)
+        #expect(!r20)
+        let r21 = d.flagsChanged(shift: false, otherModifiers: false, now: 80 * ms)
+        #expect(!r21)
+        let r22 = d.flagsChanged(shift: true, otherModifiers: false, now: 160 * ms)
+        #expect(!r22)
+        let r23 = d.flagsChanged(shift: false, otherModifiers: false, now: 240 * ms)
+        #expect(r23)
+    }
+
+    @Test func keyBetweenTapsCancels() {
+        var d = ShiftTapDetector()
+        let ms: UInt64 = 1_000_000
+        _ = d.flagsChanged(shift: true, otherModifiers: false, now: 0)
+        _ = d.flagsChanged(shift: false, otherModifiers: false, now: 80 * ms)
+        d.interrupt()
+        _ = d.flagsChanged(shift: true, otherModifiers: false, now: 160 * ms)
+        let r24 = d.flagsChanged(shift: false, otherModifiers: false, now: 240 * ms)
+        #expect(!r24)
+    }
+
+    @Test func slowTapsIgnored() {
+        var d = ShiftTapDetector()
+        let ms: UInt64 = 1_000_000
+        _ = d.flagsChanged(shift: true, otherModifiers: false, now: 0)
+        _ = d.flagsChanged(shift: false, otherModifiers: false, now: 500 * ms)
+        _ = d.flagsChanged(shift: true, otherModifiers: false, now: 600 * ms)
+        let r25 = d.flagsChanged(shift: false, otherModifiers: false, now: 650 * ms)
+        #expect(!r25)
+    }
+}
+
+/// Double Shift converts what was typed with symbols too; auto-correction still takes only words.
+struct SymbolTokenTests {
+    typealias H = TypingEngineTests.Harness
+
+    @Test func quoteOnRussianBecomesAt() {
+        var h = H()
+        h.layout = TypingEngineTests.ru
+        h.type("\"")
+        let fixed = h.doubleShift()
+        #expect(fixed)
+        #expect(h.recorder.applied == [Replacement(remove: 1, text: "@", boundary: nil, switchTo: TypingEngineTests.us)])
+    }
+
+    @Test func wholeAddress() {
+        var h = H()
+        h.layout = TypingEngineTests.ru
+        h.type("мфынф\"ьфшдюкг")
+        let fixed = h.doubleShift()
+        #expect(fixed)
+        #expect(h.recorder.applied.last?.text == "vasya@mail.ru")
+        #expect(h.recorder.applied.last?.remove == 13)
+    }
+
+    @Test func afterSpace() {
+        var h = H()
+        h.layout = TypingEngineTests.ru
+        h.type("\" ")
+        #expect(h.recorder.applied.isEmpty)
+        let fixed = h.doubleShift()
+        #expect(fixed)
+        #expect(h.recorder.applied == [Replacement(remove: 2, text: "@ ", boundary: nil, switchTo: TypingEngineTests.us)])
+    }
+
+    @Test func symbolsAreNotCorrectedAutomatically() {
+        var h = H()
+        h.type("ghbdtn2 ")
+        h.type("ghbdtn@ ")
+        #expect(h.recorder.applied.isEmpty)
+    }
+
+    @Test func deletingTheSymbolMakesItAWordAgain() {
+        var h = H()
+        h.type("ghbdtn2")
+        h.press(MacKey.delete)
+        h.type(" ")
+        #expect(h.recorder.applied.map(\.text) == ["привет"])
+    }
+
+    @Test func secondDoubleShiftRestores() {
+        var h = H()
+        h.layout = TypingEngineTests.ru
+        h.type("\"")
+        _ = h.doubleShift()
+        let undone = h.doubleShift()
+        #expect(undone)
+        #expect(h.recorder.applied.last == Replacement(remove: 1, text: "\"", boundary: nil, switchTo: TypingEngineTests.ru))
+        #expect(h.engine.takeRejected() == nil)
+    }
+}
+
+/// Every key whose character differs between US and Russian - PC, typed alone in either layout,
+/// is converted by double Shift to the other layout's character.
+struct AllSymbolsTests {
+    @Test(arguments: [TypingEngineTests.us, TypingEngineTests.ru])
+    func everySymbolKey(from layout: Int) {
+        let probe = TypingEngineTests.Harness()
+        let other = 1 - layout
+        let pairs = KeyLayout.symbolPairs(from: probe.engine.layouts[layout], to: probe.engine.layouts[other])
+        #expect(pairs.count >= 15)
+        var failed: [String] = []
+        for pair in pairs {
+            var h = TypingEngineTests.Harness()
+            h.layout = layout
+            h.press(pair.stroke.keyCode, shift: pair.stroke.shift)
+            let fixed = h.doubleShift()
+            let expected = Replacement(remove: 1, text: String(pair.target), boundary: nil, switchTo: other)
+            if !fixed || h.recorder.applied.last != expected {
+                failed.append("\(pair.source)→\(pair.target): \(h.recorder.applied.last?.text ?? "нет замены")")
+            }
+        }
+        #expect(failed.isEmpty, "\(failed)")
+    }
+
+    @Test func lonePunctuationIsConverted() {
+        var h = TypingEngineTests.Harness()
+        h.type(".")
+        let fixed = h.doubleShift()
+        #expect(fixed)
+        #expect(h.recorder.applied.last?.text == "ю")
+    }
+
+    @Test func punctuationAfterAWordStays() {
+        var h = TypingEngineTests.Harness()
+        h.type("ghbdtn,")
+        _ = h.doubleShift()
+        #expect(h.recorder.applied.last?.text == "привет,")
+    }
+}
