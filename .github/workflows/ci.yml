@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: macOS runner
+        description: "macOS runner (auto: the MACOS_RUNNER variable, else macos-26)"
         type: choice
-        options: [macos-26, macos-26-intel]
-        default: macos-26
+        options: [auto, macos-26, macos-26-intel]
+        default: auto
 
 permissions:
   contents: read
@@ -23,7 +23,7 @@ jobs:
   build:
     # macos-26 is arm64. When those runners are short ("job was not acquired"), switch CI and
     # releases to the Intel image: gh variable set MACOS_RUNNER --body macos-26-intel
-    runs-on: ${{ inputs.runner || vars.MACOS_RUNNER || 'macos-26' }}
+    runs-on: ${{ inputs.runner != 'auto' && inputs.runner || vars.MACOS_RUNNER || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
