@@ -48,6 +48,7 @@ jobs:
           ditto -c -k --keepParent build/i18n-switcher.app "$archive"
           shasum -a 256 "$archive" > "$archive.sha256"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Check the archive
         env:
@@ -67,8 +68,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARCHIVE: ${{ steps.build.outputs.archive }}
+          VERSION: ${{ steps.build.outputs.version }}
         run: |
+          # The notes: how to install, then this version's section of CHANGELOG.md.
+          notes=$RUNNER_TEMP/notes.md
+          {
+            echo "Установка и первый запуск — [README, раздел «Установка»](https://github.com/$GITHUB_REPOSITORY#установка). Сумма SHA-256 архива — в файле \`$ARCHIVE.sha256\`."
+            echo
+            awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md
+          } > "$notes"
           gh release create "$GITHUB_REF_NAME" "$ARCHIVE" "$ARCHIVE.sha256" \
-            --title "i18n-switcher $GITHUB_REF_NAME" \
-            --notes "Установка и первый запуск: README, раздел «Установка». Приложение подписано ad-hoc и не нотаризовано." \
+            --title "i18n-switcher $VERSION" \
+            --notes-file "$notes" \
             --generate-notes
