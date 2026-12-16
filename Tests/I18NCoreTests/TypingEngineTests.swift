@@ -463,6 +463,31 @@ struct KeySequencerTests {
         #expect(r18.map(\.keyCode) == [2, 3])
     }
 
+    @Test func restoredKeyGoesOutBeforeLaterKeys() {
+        var s = KeySequencer()
+        _ = s.user(key(49)) // the space that a replacement consumed
+        var trigger = key(49)
+        trigger.sequence = s.lastSequence
+        s.injected(count: 4)
+        _ = s.user(key(1))
+        _ = s.user(key(2))
+        s.cancelInjection(discardHeld: false)
+        s.restore(trigger)
+        #expect(s.takeFlush().map(\.keyCode) == [49, 1, 2])
+    }
+
+    @Test func restoreAfterDiscardIsIgnored() {
+        var s = KeySequencer()
+        _ = s.user(key(49))
+        var trigger = key(49)
+        trigger.sequence = s.lastSequence
+        s.injected(count: 2)
+        _ = s.user(key(1))
+        s.cancelInjection(discardHeld: true)
+        s.restore(trigger)
+        #expect(s.takeFlush().isEmpty)
+    }
+
     @Test func timeoutReleasesHeldKeys() {
         var s = KeySequencer()
         s.injected(count: 4)

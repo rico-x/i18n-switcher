@@ -28,6 +28,9 @@ struct PendingKeycodes: Sendable {
     let layoutsVersion: Int
     let source: Int?
     let target: Int
+    /// Set by the main thread, under the lock, right before it posts the batch: from then on the
+    /// events, and the key that started the replacement among them, may reach the app.
+    var posted = false
 
     func matches(_ state: SharedSnapshot) -> Bool {
         state.pendingKeycodes?.batch == batch && state.frontmostPID == pid &&

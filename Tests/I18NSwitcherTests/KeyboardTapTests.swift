@@ -47,6 +47,15 @@ private final class Harness {
         return tap.handle(.keyDown, event) != nil
     }
 
+    @discardableResult
+    func release(_ code: UInt16) -> Bool {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)!
+        event.flags = []
+        return tap.handle(.keyUp, event) != nil
+    }
+
+    func codes(_ events: [CGEvent]) -> [Int64] { events.map { $0.getIntegerValueField(.keyboardEventKeycode) } }
+
     func correct() throws {
         for stroke in KeyLayout.fixtureUS.strokes(for: "ghbdtn")! {
             let passed = press(stroke.keyCode)
@@ -252,6 +261,9 @@ struct KeyboardTapTests {
         try h.correct()
         let late = h.main.removeFirst()
         h.pump(0.35)
+        // Nothing was posted: the space that started the replacement goes out as typed.
+        #expect(h.codes(h.sent) == [Int64(MacKey.space)])
+        #expect(h.deliver() == [true])
         try h.correct()
         late()
         h.pump(0.02)
@@ -270,10 +282,36 @@ struct KeyboardTapTests {
         h.onSelect = { false }
         h.runMain()
         h.pump(0.02)
-        try #require(h.sent.count == 1)
-        #expect(h.sent[0].getIntegerValueField(.eventSourceUserData) >> 32 == Injector.replayTag)
+        // The space that started the replacement first, then the key held behind it.
+        #expect(h.codes(h.sent) == [Int64(MacKey.space), 0])
+        #expect(h.sent.allSatisfy { $0.getIntegerValueField(.eventSourceUserData) >> 32 == Injector.replayTag })
         #expect(h.shared.read().current == 0)
-        #expect(h.deliver() == [true])
+        #expect(h.deliver() == [true, true])
+        #expect(h.press(1))
+    }
+
+    @Test func cancelledReplacementReturnsTheTriggerWithItsRelease() throws {
+        let h = Harness()
+        try h.correct()
+        #expect(!h.release(MacKey.space)) // held behind the replacement
+        h.onSelect = { false }
+        h.runMain()
+        h.pump(0.02)
+        #expect(h.codes(h.sent) == [Int64(MacKey.space), Int64(MacKey.space)])
+        #expect(h.sent.map { $0.type } == [.keyDown, .keyUp])
+        #expect(h.deliver() == [true, true])
+        #expect(h.press(1))
+    }
+
+    @Test func postedReplacementNeverReturnsTheTrigger() throws {
+        let h = Harness()
+        try h.correct()
+        h.runMain()
+        let posted = h.sent.count
+        try #require(posted == 26)
+        h.sent.removeAll() // The batch went out, its acknowledgements are lost.
+        h.pump(0.35)
+        #expect(h.sent.isEmpty)
         #expect(h.press(1))
     }
 }

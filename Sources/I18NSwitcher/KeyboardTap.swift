@@ -50,6 +50,11 @@ final class KeyboardTap: @unchecked Sendable {
     private var appVersion = -1
     private var activeContext: UInt64 = 0
     private var swallowKeyUp: UInt16?
+    /// The key down being processed, with its arrival number; nil outside `process`.
+    private var currentKey: HeldKey?
+    /// The key that started the pending key-code replacement. Its character is part of the
+    /// replacement, so a replacement cancelled before posting must give the key back.
+    private var pendingTrigger: HeldKey?
     private var injectStartedAt: UInt64 = 0
     private var unicode = [UniChar](repeating: 0, count: 4)
     private var port: CFMachPort?
@@ -174,6 +179,7 @@ final class KeyboardTap: @unchecked Sendable {
                 }
                 if sequencer.injectPending == 1 {
                     shared.update { $0.pendingKeycodes = nil }
+                    pendingTrigger = nil
                     recordSwitch(from: pending.source, to: pending.target)
                 }
             } else if shared.read().pendingKeycodes != nil {
@@ -203,7 +209,9 @@ final class KeyboardTap: @unchecked Sendable {
             let held = HeldKey(keyCode: keyCode, down: down, flags: flags.rawValue, autorepeat: autorepeat,
                                sequence: UInt32(truncatingIfNeeded: userData))
             guard sequencer.replaySeen(held) else { return nil }
+            currentKey = down ? held : nil
             let result = process(event, keyCode: keyCode, down: down, flags: flags)
+            currentKey = nil
             flush()
             return result
         }
@@ -223,7 +231,11 @@ final class KeyboardTap: @unchecked Sendable {
             metrics.update { $0.heldKeys += 1 }
             return nil
         }
-        return process(event, keyCode: keyCode, down: down, flags: flags)
+        currentKey = down ? HeldKey(keyCode: keyCode, down: true, flags: flags.rawValue, autorepeat: autorepeat,
+                                    sequence: sequencer.lastSequence) : nil
+        let result = process(event, keyCode: keyCode, down: down, flags: flags)
+        currentKey = nil
+        return result
     }
 
     private func process(_ event: CGEvent, keyCode: UInt16, down: Bool, flags: CGEventFlags) -> Unmanaged<CGEvent>? {
@@ -496,6 +508,7 @@ final class KeyboardTap: @unchecked Sendable {
         let id = snapshot.layouts[target].id
         let loop = CFRunLoopGetCurrent()!
         shared.update { $0.pendingKeycodes = pending }
+        pendingTrigger = currentKey
         posted = true
         sequencer.injected(count: steps.count * 2)
         injectStartedAt = monotonicNow()
@@ -508,7 +521,16 @@ final class KeyboardTap: @unchecked Sendable {
                 let selected = selectLayout(id)
                 lostFocus = !current()
                 if selected && !lostFocus {
-                    _ = injector.post(steps, batch: pending.batch)
+                    // Claim the batch under the lock: a tap that gave up on it meanwhile (timeout)
+                    // has already given the trigger key back, and the events must not follow.
+                    var claimed = false
+                    shared.update {
+                        if $0.pendingKeycodes?.batch == pending.batch {
+                            $0.pendingKeycodes?.posted = true
+                            claimed = true
+                        }
+                    }
+                    if claimed { _ = injector.post(steps, batch: pending.batch) }
                     return
                 }
             } else {
@@ -527,8 +549,16 @@ final class KeyboardTap: @unchecked Sendable {
 
     /// Tap thread only. Never replay a previous field's keystrokes into a new one.
     private func cancelKeycodes(discardHeld: Bool) {
-        shared.update { $0.pendingKeycodes = nil }
+        var posted = false
+        shared.update {
+            posted = $0.pendingKeycodes?.posted ?? false
+            $0.pendingKeycodes = nil
+        }
         sequencer.cancelInjection(discardHeld: discardHeld)
+        // Nothing was posted and the field is the same: the space, punctuation or letter that
+        // started the replacement goes out as typed, ahead of the keys held behind it.
+        if !discardHeld && !posted, let trigger = pendingTrigger { sequencer.restore(trigger) }
+        pendingTrigger = nil
         injectStartedAt = 0
         swallowKeyUp = nil
         ownSwitch = nil

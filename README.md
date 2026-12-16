@@ -199,6 +199,13 @@ git push origin v0.2.0
 
 Workflow `release.yml` прогоняет тесты, собирает универсальное приложение с версией из тега и публикует релиз с архивом и его SHA-256. Ручной запуск workflow (Actions → Release → Run workflow) собирает тот же архив без публикации, как артефакт сборки.
 
+Сборка идёт на раннере `macos-26` (arm64). Если GitHub долго не выделяет его и отменяет задачу с сообщением «job was not acquired», выпуск можно собрать на `macos-26-intel`:
+
+```bash
+gh workflow run release.yml --ref v0.2.0 -f runner=macos-26-intel   # один раз, для этого тега
+gh variable set RELEASE_RUNNER --body macos-26-intel                # для всех следующих тегов
+```
+
 ### Самопроверка
 
 `./scripts/self-test.sh` останавливает работающий экземпляр и запускает тестовый. Тестовый экземпляр печатает в своё окно через настоящий event tap и проверяет:

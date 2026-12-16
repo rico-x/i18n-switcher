@@ -28,6 +28,8 @@ public struct KeySequencer: Sendable {
     private var held: [HeldKey] = []
     private var nextSequence: UInt32 = 1
     private var discardedBefore: UInt32?
+    /// Arrival number of the last key `user` took, held or not.
+    public private(set) var lastSequence: UInt32 = 0
 
     public init() {}
 
@@ -38,6 +40,7 @@ public struct KeySequencer: Sendable {
     public mutating func user(_ key: HeldKey) -> Bool {
         var key = key
         key.sequence = nextSequence
+        lastSequence = key.sequence
         nextSequence &+= 1
         if injectPending > 0 || replayPending > 0 || !held.isEmpty {
             insert(key)
@@ -92,6 +95,13 @@ public struct KeySequencer: Sendable {
             held.removeAll(keepingCapacity: true)
             replayPending = 0
         }
+    }
+
+    /// Gives back a key that a replacement consumed and never delivered, at its arrival place:
+    /// it goes out before every key that came after it.
+    public mutating func restore(_ key: HeldKey) {
+        if let discardedBefore, Int32(bitPattern: key.sequence &- discardedBefore) < 0 { return }
+        insert(key)
     }
 
     private mutating func insert(_ key: HeldKey) {
