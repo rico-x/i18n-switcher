@@ -26,14 +26,15 @@ final class KeyboardTap: @unchecked Sendable {
     private let shared: SharedState
     private let metrics: Metrics
     private let probe: FocusProbe
-    /// Selects a layout on the main thread, then runs the closure there.
-    private let selectLayout: (String, (@Sendable () -> Void)?) -> Void
+    private let onMain: (@escaping @Sendable () -> Void) -> Void
+    private let frontmostPID: () -> pid_t?
+    private let selectLayout: (String) -> Bool
     private let notify: (TapNotice) -> Void
     /// Self-test mode: events tagged by SelfTest count as the user's typing.
     private let acceptsTestInput: Bool
     /// Set while a callback posts events, to keep its time out of the plain-event histogram.
     private var posted = false
-    private var runLoop: CFRunLoop?
+    private var nextSelection: UInt32 = 0
 
     // Tap-thread state.
     private var engine = TypingEngine(detector: .app)
@@ -41,7 +42,8 @@ final class KeyboardTap: @unchecked Sendable {
     private var shiftTaps = ShiftTapDetector()
     private var optionTaps = SingleTapDetector()
     private var shiftChord = ShiftChordDetector()
-    private let injector = Injector()
+    private let injector: Injector
+    private var nextBatch: UInt32 = 0
     private var exceptionsVersion = -1
     private var snapshot = SharedSnapshot()
     private var layoutsVersion = -1
@@ -68,12 +70,18 @@ final class KeyboardTap: @unchecked Sendable {
 
     init(shared: SharedState, metrics: Metrics, probe: FocusProbe, acceptsTestInput: Bool = false,
          notify: @escaping (TapNotice) -> Void = { _ in },
-         selectLayout: @escaping (String, (@Sendable () -> Void)?) -> Void) {
+         injector: Injector = Injector(),
+         onMain: @escaping (@escaping @Sendable () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
+         frontmostPID: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+         selectLayout: @escaping (String) -> Bool) {
         self.shared = shared
         self.metrics = metrics
         self.probe = probe
         self.acceptsTestInput = acceptsTestInput
         self.notify = notify
+        self.injector = injector
+        self.onMain = onMain
+        self.frontmostPID = frontmostPID
         self.selectLayout = selectLayout
     }
 
@@ -94,14 +102,7 @@ final class KeyboardTap: @unchecked Sendable {
 
     private func run(_ port: CFMachPort) {
         let loop = CFRunLoopGetCurrent()
-        runLoop = loop
         CFRunLoopAddSource(loop, CFMachPortCreateRunLoopSource(nil, port, 0), .commonModes)
-
-        let timeout = CFRunLoopTimerCreateWithHandler(nil, CFAbsoluteTimeGetCurrent() + 1e9, 0, 0, 0) { [unowned self] _ in
-            sequencerTimeout()
-        }
-        CFRunLoopAddTimer(loop, timeout, .commonModes)
-        timeoutTimer = timeout
 
         // Drops the word buffer after the idle lifetime; a rare, tolerant wake-up.
         let expiry = CFRunLoopTimerCreateWithHandler(nil, CFAbsoluteTimeGetCurrent() + 5, 5, 0, 0) { [unowned self] _ in
@@ -114,7 +115,7 @@ final class KeyboardTap: @unchecked Sendable {
         CFRunLoopRun()
     }
 
-    fileprivate func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+    func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let started = monotonicNow()
         posted = false
         let result = route(type, event)
@@ -133,12 +134,13 @@ final class KeyboardTap: @unchecked Sendable {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let port { CGEvent.tapEnable(tap: port, enable: true) }
             metrics.update { $0.tapReenabled += 1 }
-            sequencer.timeout()
-            flush()
             resetContext("tap отключён системой")
+            sequencer.timeout()
+            injectStartedAt = 0
+            flush()
         default:
             // A click may move the caret or focus.
-            resetContext("щелчок мыши")
+            resetContext("щелчок мыши", focusChanged: true)
         }
         return Unmanaged.passUnretained(event)
     }
@@ -148,11 +150,36 @@ final class KeyboardTap: @unchecked Sendable {
     private func key(_ event: CGEvent, down: Bool) -> Unmanaged<CGEvent>? {
         let userData = event.getIntegerValueField(.eventSourceUserData)
         let tag = userData >> 32
+        if tag == Injector.copyTag {
+            let serial = UInt32(truncatingIfNeeded: userData)
+            if serial == 0 { return Unmanaged.passUnretained(event) } // --copy-test
+            let state = shared.read()
+            guard let request = state.selection, request.serial == serial, request.matches(state) else { return nil }
+            if down { shared.update { $0.selection?.copyDelivered = true } }
+            return Unmanaged.passUnretained(event)
+        }
         if tag == Injector.shortcutTag {
             if down { resetContext("сочетание от i18n-switcher") }
             return Unmanaged.passUnretained(event)
         }
         if tag == Injector.injectTag {
+            let batch = UInt32(truncatingIfNeeded: userData)
+            if batch != 0 {
+                // A click or activation can also arrive *after* posting, before delivery.
+                let state = shared.read()
+                guard let pending = state.pendingKeycodes, pending.batch == batch else { return nil }
+                guard pending.matches(state) else {
+                    resetContext("изменился адресат замены")
+                    return nil
+                }
+                if sequencer.injectPending == 1 {
+                    shared.update { $0.pendingKeycodes = nil }
+                    recordSwitch(from: pending.source, to: pending.target)
+                }
+            } else if shared.read().pendingKeycodes != nil {
+                // An older unnumbered event cannot acknowledge a numbered batch.
+                return Unmanaged.passUnretained(event)
+            }
             sequencer.injectedSeen()
             if sequencer.injectPending == 0 && injectStartedAt != 0 {
                 metrics.appendSample(monotonicNow() &- injectStartedAt, to: \.injectRoundTrips)
@@ -166,7 +193,10 @@ final class KeyboardTap: @unchecked Sendable {
         let flags = event.flags
         let autorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         // A key while a modifier is down: a shortcut or a capital, not a gesture.
-        if down { interruptGestures() }
+        if down {
+            cancelSelection()
+            interruptGestures()
+        }
         refresh()
 
         if tag == Injector.replayTag {
@@ -245,7 +275,7 @@ final class KeyboardTap: @unchecked Sendable {
 
     private func flagsChanged(_ event: CGEvent) {
         let tag = event.getIntegerValueField(.eventSourceUserData) >> 32
-        if tag == Injector.injectTag || tag == Injector.replayTag { return }
+        if tag == Injector.injectTag || tag == Injector.replayTag || tag == Injector.copyTag { return }
         let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
         if keyCode == MacKey.capsLock {
             interruptGestures()
@@ -326,13 +356,35 @@ final class KeyboardTap: @unchecked Sendable {
 
     // MARK: Selection
 
+    private func cancelSelection() {
+        guard snapshot.selection != nil else { return }
+        snapshot.selection = nil
+        shared.update { $0.selection = nil }
+    }
+
     /// Nothing typed to fix: asks Accessibility for the selection off this thread; the answer
     /// comes back to this thread's run loop.
     private func requestSelection(_ action: SelectionAction) {
+        guard snapshot.frontmostPID > 0 else { return }
+        nextSelection = nextSelection == .max ? 1 : nextSelection + 1
+        let request = SelectionRequest(serial: nextSelection, pid: snapshot.frontmostPID,
+                                       appVersion: snapshot.appVersion, layoutsVersion: snapshot.layoutsVersion)
+        snapshot.selection = request
+        shared.update { $0.selection = request }
+        let loop = CFRunLoopGetCurrent()!
         let context = engine.contextGeneration
-        probe.readSelection(pid: snapshot.frontmostPID) { [weak self] text, viaClipboard in
-            guard let self, let loop = self.runLoop else { return }
+        probe.readSelection(request, isCurrent: { [self] in
+            !IsSecureEventInputEnabled() && frontmostPID() == request.pid && request.matches(shared.read())
+        }, copyDelivered: { [shared] in
+            let current = shared.read().selection
+            return current?.serial == request.serial && current?.copyDelivered == true
+        }) { [weak self] result, viaClipboard in
+            guard let self else { return }
             CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) {
+                let state = self.shared.read()
+                guard state.selection?.serial == request.serial else { return }
+                self.cancelSelection()
+                guard request.matches(state), case .selection(let text) = result else { return }
                 self.finishSelection(text, viaClipboard: viaClipboard, context: context, action: action)
             }
             CFRunLoopWakeUp(loop)
@@ -391,7 +443,7 @@ final class KeyboardTap: @unchecked Sendable {
                 }
             }
         }
-        switchLayout(to: other, then: nil)
+        switchLayout(to: other)
         metrics.update { $0.manualSwitches += 1 }
     }
 
@@ -415,41 +467,93 @@ final class KeyboardTap: @unchecked Sendable {
             // pressed meanwhile are held behind them.
             let steps = Injector.plan(replacement, keyLayout: snapshot.layouts[typing])
             guard !steps.isEmpty else { return false }
-            posted = true
-            sequencer.injected(count: steps.count * 2)
-            injectStartedAt = monotonicNow()
-            armTimeout()
-            let injector = self.injector
-            let post: @Sendable () -> Void = { _ = injector.post(steps) }
             if let target {
-                switchLayout(to: target, then: post)
-            } else {
-                post()
+                guard snapshot.frontmostPID > 0 else { return false }
+                deferKeycodes(steps, target: target)
+                return true
             }
-            return true
+            return postImmediately(steps)
         }
-        let count = injector.post(Injector.plan(replacement))
+        guard postImmediately(Injector.plan(replacement)) else { return false }
+        if let target { switchLayout(to: target) }
+        return true
+    }
+
+    private func postImmediately(_ steps: [Injector.Step]) -> Bool {
+        let count = injector.post(steps)
         guard count > 0 else { return false }
         posted = true
         sequencer.injected(count: count)
         injectStartedAt = monotonicNow()
         armTimeout()
-        if let target { switchLayout(to: target, then: nil) }
         return true
     }
 
-    /// Selects `target` on the main thread, then runs `then` there. Keys typed before the system
-    /// applies it get `target`'s characters (`resolveLayout`).
-    private func switchLayout(to target: Int, then: (@Sendable () -> Void)?) {
-        if let previous = snapshot.current, previous != target {
+    private func deferKeycodes(_ steps: [Injector.Step], target: Int) {
+        nextBatch = nextBatch == .max ? 1 : nextBatch + 1
+        let pending = PendingKeycodes(batch: nextBatch, pid: snapshot.frontmostPID, appVersion: snapshot.appVersion,
+                                      layoutsVersion: snapshot.layoutsVersion, source: snapshot.current, target: target)
+        let id = snapshot.layouts[target].id
+        let loop = CFRunLoopGetCurrent()!
+        shared.update { $0.pendingKeycodes = pending }
+        posted = true
+        sequencer.injected(count: steps.count * 2)
+        injectStartedAt = monotonicNow()
+        armTimeout()
+        onMain { [self] in
+            // NSWorkspace may already have changed before the activation notification.
+            func current() -> Bool { frontmostPID() == pending.pid && pending.matches(shared.read()) }
+            let lostFocus: Bool
+            if current() {
+                let selected = selectLayout(id)
+                lostFocus = !current()
+                if selected && !lostFocus {
+                    _ = injector.post(steps, batch: pending.batch)
+                    return
+                }
+            } else {
+                lostFocus = true
+            }
+            CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
+                let state = shared.read()
+                guard state.pendingKeycodes?.batch == pending.batch else { return }
+                cancelKeycodes(discardHeld: lostFocus || !pending.matches(state))
+                resetContext("отменена отложенная замена")
+                flush()
+            }
+            CFRunLoopWakeUp(loop)
+        }
+    }
+
+    /// Tap thread only. Never replay a previous field's keystrokes into a new one.
+    private func cancelKeycodes(discardHeld: Bool) {
+        shared.update { $0.pendingKeycodes = nil }
+        sequencer.cancelInjection(discardHeld: discardHeld)
+        injectStartedAt = 0
+        swallowKeyUp = nil
+        ownSwitch = nil
+    }
+
+    private func switchLayout(to target: Int) {
+        let id = snapshot.layouts[target].id
+        recordSwitch(from: snapshot.current, to: target)
+        onMain { [self] in _ = selectLayout(id) }
+    }
+
+    /// A deferred switch becomes visible only once its events have passed the tap.
+    private func recordSwitch(from previous: Int?, to target: Int) {
+        if let previous, previous != target {
             ownSwitch = OwnSwitch(from: previous, to: target, lastUse: monotonicNow(),
                                   systemVersion: shared.read().systemVersion)
         } else {
             ownSwitch = nil
         }
         snapshot.current = target
-        shared.update { $0.current = target }
-        selectLayout(snapshot.layouts[target].id, then)
+        shared.update {
+            if $0.appVersion == snapshot.appVersion && $0.layoutsVersion == snapshot.layoutsVersion {
+                $0.current = target
+            }
+        }
     }
 
     private func flush() {
@@ -467,12 +571,28 @@ final class KeyboardTap: @unchecked Sendable {
     }
 
     private func armTimeout() {
-        if let timeoutTimer { CFRunLoopTimerSetNextFireDate(timeoutTimer, CFAbsoluteTimeGetCurrent() + 0.25) }
+        let deadline = CFAbsoluteTimeGetCurrent() + 0.25
+        if let timeoutTimer {
+            CFRunLoopTimerSetNextFireDate(timeoutTimer, deadline)
+            return
+        }
+        // A fired one-shot cannot be reused. Clear it *before* flushing: the replay
+        // may need its own watchdog while this callback is still on the stack.
+        timeoutTimer = CFRunLoopTimerCreateWithHandler(nil, deadline, 0, 0, 0) { [weak self] _ in
+            self?.timeoutTimer = nil
+            self?.sequencerTimeout()
+        }
+        CFRunLoopAddTimer(CFRunLoopGetCurrent(), timeoutTimer, .commonModes)
     }
 
     private func sequencerTimeout() {
         guard !sequencer.isIdle else { return }
         metrics.update { $0.timeouts += 1 }
+        let state = shared.read()
+        if let pending = state.pendingKeycodes {
+            cancelKeycodes(discardHeld: !pending.matches(state))
+            resetContext("истекло время отложенной замены")
+        }
         sequencer.timeout()
         injectStartedAt = 0
         flush()
@@ -482,6 +602,9 @@ final class KeyboardTap: @unchecked Sendable {
 
     private func refresh() {
         let state = shared.read()
+        if let pending = state.pendingKeycodes, !pending.matches(state) {
+            resetContext("изменился адресат замены")
+        }
         if state.layoutsVersion != layoutsVersion {
             layoutsVersion = state.layoutsVersion
             engine.setLayouts(state.layouts)
@@ -489,7 +612,7 @@ final class KeyboardTap: @unchecked Sendable {
         if state.appVersion != appVersion {
             appVersion = state.appVersion
             ownSwitch = nil
-            resetContext("другое приложение")
+            resetContext("другое приложение", focusChanged: true)
         }
         if state.exceptionsVersion != exceptionsVersion {
             exceptionsVersion = state.exceptionsVersion
@@ -510,7 +633,14 @@ final class KeyboardTap: @unchecked Sendable {
         if let own = ownSwitch, own.to < state.layouts.count { snapshot.current = own.to }
     }
 
-    private func resetContext(_ reason: String) {
+    private func resetContext(_ reason: String, focusChanged: Bool = false) {
+        cancelSelection()
+        if injectStartedAt != 0 && shared.read().pendingKeycodes != nil {
+            cancelKeycodes(discardHeld: true)
+        } else if focusChanged && sequencer.replayPending > 0 && sequencer.injectPending == 0 {
+            // The replacement finished, but its held keys have not reached the field yet.
+            sequencer.cancelInjection(discardHeld: true)
+        }
         let length = engine.currentWordLength, finished = engine.wordsFinished
         engine.resetContext(reason, now: monotonicNow())
         if engine.wordsFinished != finished { noteWord(length: length, layout: snapshot.current) }

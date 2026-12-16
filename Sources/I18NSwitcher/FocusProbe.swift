@@ -108,6 +108,7 @@ final class FocusProbe: @unchecked Sendable {
     private enum Selection {
         case text(String)
         case none
+        case blocked
         /// The app does not tell (Sublime Text: focus on the window, no AXSelectedText).
         case unknown
     }
@@ -118,16 +119,25 @@ final class FocusProbe: @unchecked Sendable {
     /// is read through the clipboard.
     static let disabled = Settings.sandboxed
 
-    /// Selected text of the focused element, read off the tap thread; nil without a selection,
-    /// in a secure field or over 4096 characters. Accessibility first; only
-    /// when the app does not answer there, ⌘C with the clipboard restored right away.
-    func readSelection(pid: pid_t, completion: @escaping @Sendable (String?, Bool) -> Void) {
+    /// Ask Accessibility first. Only an unknown selection permits the clipboard
+    /// fallback. A blocked or stale request must not switch the layout.
+    func readSelection(_ request: SelectionRequest, isCurrent: @escaping @Sendable () -> Bool,
+                       copyDelivered: @escaping @Sendable () -> Bool,
+                       completion: @escaping @Sendable (SelectionResult, Bool) -> Void) {
         queue.async { [self] in
-            switch Self.forceClipboard || Self.disabled ? .unknown : axSelection(pid: pid) {
-            case .text(let text): completion(text, false)
-            case .none: completion(nil, false)
-            case .unknown: completion(Clipboard.copySelection(), true)
+            let result: SelectionResult
+            var viaClipboard = false
+            switch Self.forceClipboard || Self.disabled ? .unknown : axSelection(pid: request.pid) {
+            case .text(let text): result = .selection(text)
+            case .none: result = .selection(nil)
+            case .blocked: result = .cancelled
+            case .unknown:
+                viaClipboard = true
+                result = Clipboard.copySelection(serial: request.serial, copyDelivered: copyDelivered,
+                                                 isCurrent: isCurrent)
             }
+            let valid = DispatchQueue.main.sync(execute: isCurrent)
+            completion(valid ? result : .cancelled, viaClipboard)
         }
     }
 
@@ -146,9 +156,9 @@ final class FocusProbe: @unchecked Sendable {
     }
 
     private func axSelection(pid: pid_t) -> Selection {
-        if IsSecureEventInputEnabled() { return .none }
+        if IsSecureEventInputEnabled() { return .blocked }
         guard let element = accessibleFocus(pid: pid).0 else { return .unknown }
-        if string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return .none }
+        if string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return .blocked }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
               let text = value as? String else { return .unknown }

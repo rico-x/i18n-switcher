@@ -27,6 +27,7 @@ public struct KeySequencer: Sendable {
     public private(set) var replayPending = 0
     private var held: [HeldKey] = []
     private var nextSequence: UInt32 = 1
+    private var discardedBefore: UInt32?
 
     public init() {}
 
@@ -58,6 +59,7 @@ public struct KeySequencer: Sendable {
     /// One of our replayed keys passed the tap. Returns true to process it now, false if a
     /// newer replacement was posted ahead of it and it has to be held again.
     public mutating func replaySeen(_ key: HeldKey) -> Bool {
+        if let discardedBefore, Int32(bitPattern: key.sequence &- discardedBefore) < 0 { return false }
         if replayPending > 0 { replayPending -= 1 }
         if injectPending > 0 {
             insert(key)
@@ -79,6 +81,17 @@ public struct KeySequencer: Sendable {
     public mutating func timeout() {
         injectPending = 0
         replayPending = 0
+    }
+
+    /// Cancel an unsent replacement. After focus loss, even a replay already
+    /// queued by the system must not deliver the old field's keys.
+    public mutating func cancelInjection(discardHeld: Bool) {
+        injectPending = 0
+        if discardHeld {
+            discardedBefore = nextSequence
+            held.removeAll(keepingCapacity: true)
+            replayPending = 0
+        }
     }
 
     private mutating func insert(_ key: HeldKey) {

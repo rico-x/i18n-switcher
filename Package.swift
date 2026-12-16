@@ -31,5 +31,7 @@ let package = Package(
         // Builds Resources/dict/*.i18nd from frequency lists: swift run -c release i18n-dict
         .executableTarget(name: "i18n-dict", dependencies: ["I18NCore"]),
         .testTarget(name: "I18NCoreTests", dependencies: ["I18NCore"]),
+        .testTarget(name: "I18NEvalTests", dependencies: ["i18n-eval", "I18NCore"]),
+        .testTarget(name: "I18NSwitcherTests", dependencies: ["I18NSwitcher", "I18NCore"]),
     ]
 )

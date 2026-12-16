@@ -2,6 +2,40 @@ import Foundation
 import I18NCore
 import os
 
+/// A selection request stays valid only until the next keystroke, click,
+/// application activation or request. The tap is the sole writer.
+struct SelectionRequest: Sendable {
+    let serial: UInt32
+    let pid: pid_t
+    let appVersion: Int
+    let layoutsVersion: Int
+    var copyDelivered = false
+
+    func matches(_ state: SharedSnapshot) -> Bool {
+        state.selection?.serial == serial && state.frontmostPID == pid &&
+            state.appVersion == appVersion && state.layoutsVersion == layoutsVersion &&
+            !state.paused && state.appMode != .off
+    }
+}
+
+/// One deferred key-code replacement. Only the tap installs or clears it. The main
+/// thread checks the batch as well as the PID: a click, timeout or A → B → A
+/// activation must invalidate work that is still in the main queue.
+struct PendingKeycodes: Sendable {
+    let batch: UInt32
+    let pid: pid_t
+    let appVersion: Int
+    let layoutsVersion: Int
+    let source: Int?
+    let target: Int
+
+    func matches(_ state: SharedSnapshot) -> Bool {
+        state.pendingKeycodes?.batch == batch && state.frontmostPID == pid &&
+            state.appVersion == appVersion && state.layoutsVersion == layoutsVersion &&
+            state.keycodeTyping && !state.paused && state.appMode != .off
+    }
+}
+
 /// State the main thread publishes and the tap thread reads on every key.
 struct SharedSnapshot {
     var layouts: [KeyLayout] = []
@@ -26,6 +60,8 @@ struct SharedSnapshot {
     var acceptSynthetic = false
     /// The frontmost app gets text as key presses in the target layout, not Unicode events.
     var keycodeTyping = false
+    var pendingKeycodes: PendingKeycodes?
+    var selection: SelectionRequest?
     /// Gestures: a single Option tap acts like double Shift; both Shifts toggle auto-correction.
     var optionTap = true
     var shiftChord = true

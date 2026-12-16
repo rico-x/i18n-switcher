@@ -40,11 +40,16 @@ final class InputSources: NSObject {
     }
 
     /// Selects a layout by id; called after a correction.
-    func select(id: String) {
-        guard let entry = entries.first(where: { $0.id == id }) else { return }
+    @discardableResult
+    func select(id: String) -> Bool {
+        guard let entry = entries.first(where: { $0.id == id }) else { return false }
         switchRequestedAt = monotonicNow()
         SelfTest.trace.add("tis   select \(id)")
-        TISSelectInputSource(entry.source)
+        guard TISSelectInputSource(entry.source) == noErr else {
+            switchRequestedAt = 0
+            return false
+        }
+        return true
     }
 
     func select(language: Language) {

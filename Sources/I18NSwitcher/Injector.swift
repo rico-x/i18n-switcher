@@ -6,6 +6,7 @@ import I18NCore
 struct Injector {
     static let injectTag: Int64 = 0x4931_384E // "I18N"
     static let replayTag: Int64 = 0x4931_3852 // "I18R"
+    static let copyTag: Int64 = 0x4931_3843 // "I18C"
     /// A shortcut pressed for the user (⌃⌘Space for Emoji & Symbols): passed on as it is.
     static let shortcutTag: Int64 = 0x4931_3853 // "I18S"
     private static let chunk = 20             // UTF-16 units per event, the documented safe size
@@ -17,6 +18,11 @@ struct Injector {
     }
 
     private let source = CGEventSource(stateID: .privateState)
+    private let send: (CGEvent) -> Void
+
+    init(send: @escaping (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }) {
+        self.send = send
+    }
 
     /// Backspace x `remove`, the text, the boundary key, then Shift+Left x `selectBack`.
     /// With `keyLayout` the text becomes the key presses that type it in that layout (as a real
@@ -69,8 +75,8 @@ struct Injector {
 
     /// Creates and posts the events. A key code gets its character from the layout selected
     /// at this moment, so key-code steps go after the layout switch. Returns the event count.
-    func post(_ steps: [Step]) -> Int {
-        let tag = Self.injectTag << 32
+    func post(_ steps: [Step], batch: UInt32 = 0) -> Int {
+        let tag = Self.injectTag << 32 | Int64(batch)
         var posted = 0
         for step in steps {
             for down in [true, false] {
@@ -88,7 +94,7 @@ struct Injector {
                 }
                 guard let event else { continue }
                 event.setIntegerValueField(.eventSourceUserData, value: tag)
-                event.post(tap: .cghidEventTap)
+                send(event)
                 posted += 1
             }
         }
@@ -113,7 +119,7 @@ struct Injector {
                 }
             }
             event.setIntegerValueField(.eventSourceUserData, value: Self.replayTag << 32 | Int64(key.sequence))
-            event.post(tap: .cghidEventTap)
+            send(event)
             posted += 1
         }
         return posted

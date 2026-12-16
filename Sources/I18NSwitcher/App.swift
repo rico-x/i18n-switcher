@@ -124,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? text.write(to: url, atomically: true, encoding: .utf8)
                     exit(code)
                 }
-                var ready = false
+                var targetPID: pid_t?
                 for _ in 0..<50 {
                     if let front = DispatchQueue.main.sync(execute: { NSWorkspace.shared.frontmostApplication }),
                        front.bundleIdentifier == "com.apple.TextEdit" {
@@ -136,16 +136,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            AXUIElementCopyAttributeValue(window as! AXUIElement, kAXDocumentAttribute as CFString,
                                                          &document) == .success,
                            let path = document as? String, path.hasSuffix(file) {
-                            ready = true
+                            targetPID = front.processIdentifier
                             break
                         }
                     }
                     Thread.sleep(forTimeInterval: 0.1)
                 }
-                guard ready else { finish("TextEdit с документом \(file) не на переднем плане", 2) }
+                guard let targetPID else { finish("TextEdit с документом \(file) не на переднем плане", 2) }
                 Clipboard.postShortcut(keyCode: 0) // ⌘A
                 Thread.sleep(forTimeInterval: 0.3)
-                let text = Clipboard.copySelection()
+                // Standalone --copy-test runs without a tap to acknowledge ⌘C.
+                let result = Clipboard.copySelection(serial: 0, copyDelivered: { true }) {
+                    NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID
+                }
+                guard case .selection(let text) = result else { finish("Копирование отменено", 3) }
                 finish("copied=\(text.debugDescription)", 0)
             }
             return
@@ -210,12 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let tap = KeyboardTap(shared: shared, metrics: metrics, probe: FocusProbe(metrics: metrics),
                               acceptsTestInput: true, notify: { notice in
             DispatchQueue.main.async { SelfTest.notices.append(notice) }
-        }) { id, then in
-            DispatchQueue.main.async {
-                sources.select(id: id)
-                then?()
-            }
-        }
+        }, selectLayout: sources.select(id:))
         guard tap.start() else { fail("event tap не создан", 3) }
         self.tap = tap
         let pid = ProcessInfo.processInfo.processIdentifier
@@ -258,12 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let sources = inputSources
             let tap = KeyboardTap(shared: shared, metrics: metrics, probe: FocusProbe(metrics: metrics), notify: { notice in
                 DispatchQueue.main.async { [weak self] in self?.handle(notice) }
-            }) { id, then in
-                DispatchQueue.main.async {
-                    sources.select(id: id)
-                    then?()
-                }
-            }
+            }, selectLayout: sources.select(id:))
             if tap.start() {
                 self.tap = tap
                 retryTimer?.invalidate()

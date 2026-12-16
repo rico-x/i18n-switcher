@@ -766,17 +766,27 @@ final class SelfTest: NSObject {
     /// The path for apps that hide the selection from Accessibility (Sublime Text). The user's
     /// clipboard is saved before and put back after.
     private func clipboardScenarios() throws {
-        let marker = "i18n-switcher: буфер до проверки"
-        let users = DispatchQueue.main.sync { () -> Clipboard.Saved in
-            let saved = Clipboard.save()
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(marker, forType: .string)
+        let marker = "i18n-switcher: буфер до проверки \(UUID().uuidString)"
+        guard let users = DispatchQueue.main.sync(execute: { () -> Clipboard.Saved? in
+            let board = NSPasteboard.general
+            guard let saved = Clipboard.save(board), board.changeCount == saved.version else { return nil }
+            let own = board.clearContents()
+            guard board.changeCount == own, board.setString(marker, forType: .string) else { return nil }
             return saved
-        }
+        }) else { throw Aborted(reason: "не удалось сохранить буфер до проверки") }
         FocusProbe.forceClipboard = true
         defer {
             FocusProbe.forceClipboard = false
-            DispatchQueue.main.sync { Clipboard.restore(users) }
+            let restored = DispatchQueue.main.sync {
+                let board = NSPasteboard.general
+                let version = board.changeCount
+                return board.string(forType: .string) == marker &&
+                    Clipboard.restore(users, to: board, replacing: version)
+            }
+            if !restored {
+                failures += 1
+                lines.append("FAIL Буфер обмена изменился или не удалось вернуть исходные данные")
+            }
         }
         try check("Буфер обмена: ⇧⇧ меняет выделенный текст", from: .english, expected: "привет мир",
                   layout: .russian) {

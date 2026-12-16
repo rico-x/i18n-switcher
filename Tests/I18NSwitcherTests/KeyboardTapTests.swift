@@ -1,0 +1,279 @@
+import CoreGraphics
+import Foundation
+import I18NCore
+import Testing
+@testable import I18NSwitcher
+
+/// Drive the real tap synchronously, without a system event tap, TIS or a focused application.
+/// The main queue is advanced explicitly and the injector only records events in memory.
+private final class Harness {
+    let shared = SharedState()
+    let metrics = Metrics()
+    var pid: pid_t? = 42
+    var main: [@Sendable () -> Void] = []
+    var sent: [CGEvent] = []
+    var selections: [String] = []
+    var onSelect: () -> Bool = { true }
+
+    lazy var tap = KeyboardTap(
+        shared: shared, metrics: metrics, probe: FocusProbe(metrics: metrics),
+        injector: Injector { [unowned self] in sent.append($0) },
+        onMain: { [unowned self] in main.append($0) },
+        frontmostPID: { [unowned self] in pid },
+        selectLayout: { [unowned self] id in
+            selections.append(id)
+            return onSelect()
+        })
+
+    init() {
+        shared.update {
+            $0.frontmostPID = 42
+            $0.layouts = [.fixtureUS, .fixtureRussianPC]
+            $0.current = 0
+            $0.systemCurrent = 0
+            $0.strictField = false
+            $0.acceptSynthetic = true
+            $0.keycodeTyping = true
+            $0.midWord = false
+        }
+    }
+
+    @discardableResult
+    func press(_ code: UInt16) -> Bool {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
+        event.flags = []
+        var c = UniChar(KeyLayout.fixtureUS.scalarValue(KeyStroke(keyCode: code, shift: false)))
+        event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
+        return tap.handle(.keyDown, event) != nil
+    }
+
+    func correct() throws {
+        for stroke in KeyLayout.fixtureUS.strokes(for: "ghbdtn")! {
+            let passed = press(stroke.keyCode)
+            try #require(passed)
+        }
+        let passed = press(MacKey.space)
+        try #require(!passed)
+        try #require(main.count == 1)
+    }
+
+    func runMain() { main.removeFirst()() }
+
+    func deliver() -> [Bool] {
+        let events = sent
+        sent.removeAll()
+        return events.map { tap.handle($0.type, $0) != nil }
+    }
+
+    func click() {
+        _ = tap.handle(.leftMouseDown, CGEvent(source: nil)!)
+    }
+
+    func beginSelection(serial: UInt32) {
+        shared.update {
+            $0.selection = SelectionRequest(serial: serial, pid: $0.frontmostPID, appVersion: $0.appVersion,
+                                            layoutsVersion: $0.layoutsVersion)
+        }
+        // Publish the snapshot to the tap without synthesizing a real selection gesture.
+        let up = CGEvent(keyboardEventSource: nil, virtualKey: MacKey.c, keyDown: false)!
+        _ = tap.handle(.keyUp, up)
+    }
+
+    func copy(serial: UInt32) -> Bool {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: MacKey.c, keyDown: true)!
+        event.flags = .maskCommand
+        event.setIntegerValueField(.eventSourceUserData, value: Injector.copyTag << 32 | Int64(serial))
+        return tap.handle(.keyDown, event) != nil
+    }
+
+    func pump(_ seconds: TimeInterval) {
+        CFRunLoopRunInMode(.defaultMode, seconds, false)
+    }
+}
+
+struct KeyboardTapTests {
+    @Test func delayedCopyOnlyPassesForCurrentRequest() {
+        let h = Harness()
+        h.beginSelection(serial: 1)
+        h.beginSelection(serial: 2)
+        #expect(!h.copy(serial: 1))
+        #expect(h.shared.read().selection?.copyDelivered == false)
+        #expect(h.copy(serial: 2))
+        #expect(h.shared.read().selection?.copyDelivered == true)
+        h.click()
+        #expect(!h.copy(serial: 2))
+    }
+
+    @Test func typingOrReactivationInvalidatesCopy() {
+        let h = Harness()
+        h.beginSelection(serial: 3)
+        h.press(MacKey.space) // Leaves the word buffer empty, but invalidates the request.
+        #expect(!h.copy(serial: 3))
+        h.beginSelection(serial: 4)
+        h.shared.update { $0.appVersion += 2 }
+        #expect(!h.copy(serial: 4))
+    }
+
+    @Test func watchdogSurvivesIdleFireAndRearmsInsideRecovery() throws {
+        let h = Harness()
+        try h.correct()
+        h.runMain()
+        try #require(!h.sent.isEmpty)
+        #expect(h.deliver().allSatisfy { $0 })
+        #expect(h.shared.read().current == 1)
+        h.pump(0.35) // The first timer fires with an already idle sequencer.
+        h.shared.update {
+            $0.current = 0
+            $0.systemVersion += 1
+        }
+        try h.correct()
+        h.runMain()
+        h.sent.removeAll() // Lose every acknowledgement.
+        #expect(!h.press(0))
+        h.pump(0.35)
+        try #require(h.sent.count == 1)
+        #expect(h.sent[0].getIntegerValueField(.eventSourceUserData) >> 32 == Injector.replayTag)
+        h.sent.removeAll() // Lose the replay too. Its timer was armed inside the timeout callback.
+        h.pump(0.35)
+        #expect(h.press(1))
+    }
+
+    @Test func applicationChangedBeforeSelection() throws {
+        let h = Harness()
+        try h.correct()
+        #expect(!h.press(0))
+        h.pid = 99 // Activation notification has not arrived yet.
+        h.runMain()
+        h.pump(0.02)
+        #expect(h.selections.isEmpty)
+        #expect(h.sent.isEmpty)
+        #expect(h.shared.read().pendingKeycodes == nil)
+        #expect(h.shared.read().current == 0)
+        #expect(h.press(1))
+    }
+
+    @Test func activationRoundTripDuringSelection() throws {
+        let h = Harness()
+        try h.correct()
+        h.onSelect = { [unowned h] in
+            h.shared.update { $0.appVersion += 2 }
+            return true
+        }
+        h.runMain()
+        h.pump(0.02)
+        #expect(h.selections.count == 1)
+        #expect(h.sent.isEmpty)
+        #expect(h.shared.read().pendingKeycodes == nil)
+        #expect(h.press(1))
+    }
+
+    @Test func clickInvalidatesDeferredWorkEvenInSameApp() throws {
+        let h = Harness()
+        try h.correct()
+        h.click()
+        h.runMain()
+        #expect(h.selections.isEmpty)
+        #expect(h.sent.isEmpty)
+        #expect(h.press(1))
+    }
+
+    @Test func activationAfterPostingRejectsTheEntireBatch() throws {
+        let h = Harness()
+        try h.correct()
+        h.runMain()
+        try #require(!h.sent.isEmpty)
+        h.shared.update {
+            $0.frontmostPID = 99
+            $0.appVersion += 1
+        }
+        #expect(h.deliver().allSatisfy { !$0 })
+        #expect(h.shared.read().pendingKeycodes == nil)
+        #expect(h.press(1))
+    }
+
+    @Test func clickAfterReplacementDiscardsOnlyOldReplays() throws {
+        let h = Harness()
+        try h.correct()
+        #expect(!h.press(0))
+        h.runMain()
+        #expect(h.deliver().allSatisfy { $0 })
+        try #require(h.sent.count == 1)
+        h.click()
+        #expect(h.deliver() == [false])
+        #expect(h.press(1))
+    }
+
+    @Test func pauseBeforeDispatchCancelsSelection() throws {
+        let h = Harness()
+        try h.correct()
+        h.shared.update { $0.paused = true }
+        h.runMain()
+        h.pump(0.02)
+        #expect(h.selections.isEmpty)
+        #expect(h.sent.isEmpty)
+        #expect(h.shared.read().pendingKeycodes == nil)
+        #expect(h.press(1))
+    }
+
+    @Test func successfulSwitchKeepsReplaysInOrder() throws {
+        let h = Harness()
+        try h.correct()
+        #expect(!h.press(0))
+        #expect(!h.press(1))
+        h.runMain()
+        #expect(h.selections == [KeyLayout.fixtureRussianPC.id])
+        #expect(h.sent.count == 26) // Six Backspaces, six letters, space. Down and up for each.
+        #expect(h.deliver().allSatisfy { $0 })
+        #expect(h.shared.read().current == 1)
+        #expect(h.sent.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [0, 1])
+        #expect(h.deliver() == [true, true])
+        #expect(h.press(2))
+    }
+
+    @Test func staleEventsCannotCompleteANewBatch() throws {
+        let h = Harness()
+        try h.correct()
+        h.runMain()
+        try #require(!h.sent.isEmpty)
+        h.click()
+        try h.correct()
+        #expect(h.deliver().allSatisfy { !$0 })
+        #expect(!h.press(1))
+        h.runMain()
+        try #require(!h.sent.isEmpty)
+        #expect(h.deliver().allSatisfy { $0 })
+        #expect(h.sent.count == 1)
+        #expect(h.deliver() == [true])
+        #expect(h.press(2))
+    }
+
+    @Test func timedOutMainWorkCannotPostOrCancelItsSuccessor() throws {
+        let h = Harness()
+        try h.correct()
+        let late = h.main.removeFirst()
+        h.pump(0.35)
+        try h.correct()
+        late()
+        h.pump(0.02)
+        #expect(h.selections.isEmpty)
+        #expect(h.sent.isEmpty)
+        #expect(!h.press(0))
+        h.runMain()
+        #expect(h.selections == [KeyLayout.fixtureRussianPC.id])
+        #expect(!h.sent.isEmpty)
+    }
+
+    @Test func failedLayoutSelectionReleasesKeysInOriginalLayout() throws {
+        let h = Harness()
+        try h.correct()
+        #expect(!h.press(0))
+        h.onSelect = { false }
+        h.runMain()
+        h.pump(0.02)
+        try #require(h.sent.count == 1)
+        #expect(h.sent[0].getIntegerValueField(.eventSourceUserData) >> 32 == Injector.replayTag)
+        #expect(h.shared.read().current == 0)
+        #expect(h.deliver() == [true])
+        #expect(h.press(1))
+    }
+}

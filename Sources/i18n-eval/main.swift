@@ -90,30 +90,8 @@ let layouts = [KeyLayout.fixtureUS, KeyLayout.fixtureRussianPC]
 if !keyTexts.isEmpty {
     for text in keyTexts {
         for mid in [false, true] {
-            var engine = TypingEngine(detector: detector)
-            engine.convertsLeadingLetter = leadingLetter
-            engine.correctsMidWord = mid
-            engine.setLayouts(layouts)
-            var layout = 0
-            var field: [Unicode.Scalar] = []
-            var clock: UInt64 = 1_000_000_000
-            var log: [String] = []
-            for scalar in text.unicodeScalars {
-                guard let stroke = layouts[0].stroke(for: scalar) else { log.append("нет клавиши для \(scalar)"); continue }
-                clock &+= 60_000_000
-                let swallowed = engine.keyDown(KeyEventInfo(keyCode: stroke.keyCode, shift: stroke.shift,
-                                                            capsLock: stroke.state & KeyStroke.capsBit != 0, timestamp: clock),
-                                               layout: layout) { replacement in
-                    let before = String(scalars: Array(field.suffix(replacement.remove)))
-                    field.removeLast(min(replacement.remove, field.count))
-                    field.append(contentsOf: replacement.text.unicodeScalars)
-                    if let target = replacement.switchTo { layout = target }
-                    log.append("\(before.debugDescription) → \(replacement.text.debugDescription)")
-                    return true
-                }
-                if !swallowed { field.append(layouts[layout].scalar(stroke) ?? "?") }
-            }
-            print("\(mid ? "посреди слова" : "на пробеле   "): \(String(scalars: field))")
+            let (field, log) = simulateKeys(text, detector: detector, midWord: mid, leadingLetter: leadingLetter)
+            print("\(mid ? "посреди слова" : "на пробеле   "): \(field)")
             for line in log { print("    \(line)") }
         }
     }
@@ -342,34 +320,15 @@ if !techSamples.isEmpty {
     engine.convertsLeadingLetter = leadingLetter
     engine.correctsMidWord = midWord
     engine.setLayouts(layouts)
-    var layout = Int(first.language.opposite.rawValue)
-    var text: [Unicode.Scalar] = []
-    var clock: UInt64 = 1_000_000_000
+    var field = SimulatedField(layout: Int(first.language.opposite.rawValue))
     for word in words {
         guard let sample = corpusSamples[word] else { return [] }
         for stroke in sample.strokes {
-            clock &+= 30_000_000
-            let swallowed = engine.keyDown(KeyEventInfo(keyCode: stroke.keyCode, shift: stroke.shift,
-                                                        capsLock: stroke.state & KeyStroke.capsBit != 0, timestamp: clock),
-                                           layout: layout) { replacement in
-                text.removeLast(min(replacement.remove, text.count))
-                text.append(contentsOf: replacement.text.unicodeScalars)
-                if let target = replacement.switchTo { layout = target }
-                return true
-            }
-            if !swallowed { text.append(layouts[layout].scalar(stroke) ?? "?") }
+            field.press(stroke, engine: &engine)
         }
-        clock &+= 30_000_000
-        let swallowed = engine.keyDown(KeyEventInfo(keyCode: MacKey.space, timestamp: clock), layout: layout) { replacement in
-            text.removeLast(min(replacement.remove, text.count))
-            text.append(contentsOf: replacement.text.unicodeScalars)
-            text.append(" ")
-            if let target = replacement.switchTo { layout = target }
-            return true
-        }
-        if !swallowed { text.append(" ") }
+        field.press(KeyStroke(keyCode: MacKey.space, shift: false), engine: &engine)
     }
-    return String(scalars: text).split(separator: " ").map(String.init)
+    return field.text.split(separator: " ").map(String.init)
 }
 
 extension String {
