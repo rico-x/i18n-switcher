@@ -11,7 +11,7 @@
 - План развития `docs/ROADMAP.md` и контрольные суммы данных для оценки (`docs/baselines`).
 - Выбор раннера для CI и выпуска: переменная `MACOS_RUNNER` и параметр ручного запуска, запасной `macos-26-intel`.
 - `LICENSE` и `NOTICE.md` (авторство словарей) внутри приложения; `scripts/check-app.sh` проверяет сборку в CI и распакованный архив выпуска.
-- Файлы для участников: `CONTRIBUTING.md`, `SECURITY.md`, шаблоны issue и pull request; проверка workflow и скриптов (`actionlint`, `shellcheck`) в CI.
+- Файлы для участников: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, шаблоны issue и pull request; проверка workflow и скриптов (`actionlint`, `shellcheck`) в CI.
 
 ### Изменено
 
