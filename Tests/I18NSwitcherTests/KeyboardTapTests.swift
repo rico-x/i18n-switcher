@@ -212,6 +212,33 @@ struct KeyboardTapTests {
         #expect(h.press(1))
     }
 
+    @Test func staleReplayKeepsTheNewFieldsSelectionRequest() throws {
+        let h = Harness()
+        try h.correct()
+        #expect(!h.press(0))
+        h.runMain()
+        #expect(h.deliver().allSatisfy { $0 })
+        try #require(h.sent.count == 1) // The held key, replayed but not delivered yet.
+        h.click()
+        h.beginSelection(serial: 5)
+        #expect(h.deliver() == [false])
+        #expect(h.shared.read().selection?.serial == 5)
+        #expect(h.copy(serial: 5))
+    }
+
+    @Test func currentReplayStillCancelsAnOlderSelectionRequest() throws {
+        let h = Harness()
+        try h.correct()
+        #expect(!h.press(0)) // Typed after the request below was made.
+        h.runMain()
+        #expect(h.deliver().allSatisfy { $0 })
+        try #require(h.sent.count == 1)
+        h.beginSelection(serial: 6)
+        #expect(h.deliver() == [true])
+        #expect(h.shared.read().selection == nil)
+        #expect(!h.copy(serial: 6))
+    }
+
     @Test func pauseBeforeDispatchCancelsSelection() throws {
         let h = Harness()
         try h.correct()

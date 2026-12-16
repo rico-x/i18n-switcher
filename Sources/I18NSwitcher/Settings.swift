@@ -133,28 +133,65 @@ enum Settings {
 }
 
 /// Words never corrected automatically, lower-cased as typed. Main thread only.
+/// Manual words are the user's own list (the whole list from before learned words were kept
+/// apart). Learned words come from an undone correction (Settings.learnFromUndo); they can be
+/// forgotten in one go without touching the manual ones. Both are plain text in the settings.
 enum WordExceptions {
     static let changed = Notification.Name("local.i18n-switcher.words")
-    private static let key = "wordExceptions"
+    /// Tests swap in a suite of their own.
+    nonisolated(unsafe) static var defaults = UserDefaults.standard
+    private static let manualKey = "wordExceptions"
+    private static let learnedKey = "learnedWords"
 
-    static var words: [String] {
-        (UserDefaults.standard.stringArray(forKey: key) ?? []).sorted()
+    static var manual: [String] { load(manualKey).sorted() }
+    /// Learned words that are not also manual.
+    static var learned: [String] { load(learnedKey).subtracting(load(manualKey)).sorted() }
+    /// Everything auto-correction skips.
+    static var words: Set<String> { load(manualKey).union(load(learnedKey)) }
+
+    /// Adds a word by hand; a learned one becomes manual.
+    static func add(_ word: String) {
+        guard let word = normalized(word) else { return }
+        var manual = load(manualKey), learned = load(learnedKey)
+        let added = manual.insert(word).inserted
+        let moved = learned.remove(word) != nil
+        guard added || moved else { return }
+        save(manual: manual, learned: learned)
     }
 
-    static func add(_ word: String) {
-        let word = word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !word.isEmpty, !word.contains(" ") else { return }
-        var set = Set(words)
-        guard set.insert(word).inserted else { return }
-        save(set)
+    /// Remembers a word whose correction the user undid, unless it is already listed.
+    static func learn(_ word: String) {
+        guard let word = normalized(word), !load(manualKey).contains(word) else { return }
+        var learned = load(learnedKey)
+        guard learned.insert(word).inserted else { return }
+        save(manual: load(manualKey), learned: learned)
     }
 
     static func remove(_ removed: [String]) {
-        save(Set(words).subtracting(removed))
+        save(manual: load(manualKey).subtracting(removed), learned: load(learnedKey).subtracting(removed))
     }
 
-    private static func save(_ set: Set<String>) {
-        UserDefaults.standard.set(set.sorted(), forKey: key)
+    /// Drops every learned word; the manual list stays.
+    static func forgetLearned() {
+        save(manual: load(manualKey), learned: [])
+    }
+
+    private static func normalized(_ word: String) -> String? {
+        let word = word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return word.isEmpty || word.contains(" ") ? nil : word
+    }
+
+    private static func load(_ key: String) -> Set<String> {
+        Set(defaults.stringArray(forKey: key) ?? [])
+    }
+
+    private static func save(manual: Set<String>, learned: Set<String>) {
+        defaults.set(manual.sorted(), forKey: manualKey)
+        if learned.isEmpty {
+            defaults.removeObject(forKey: learnedKey)
+        } else {
+            defaults.set(learned.sorted(), forKey: learnedKey)
+        }
         NotificationCenter.default.post(name: changed, object: nil)
     }
 }
@@ -178,7 +215,10 @@ enum AppMode: String, CaseIterable, Sendable {
 /// "*" matches a bundle id prefix. Main thread only.
 enum Exclusions {
     static let changed = Notification.Name("local.i18n-switcher.exclusions")
-    private static let defaults = UserDefaults.standard
+    /// Tests swap in a suite of their own; the rules are read again from it.
+    nonisolated(unsafe) static var defaults = UserDefaults.standard {
+        didSet { reload() }
+    }
     private static let rulesKey = "appRules"
     private static let gamesKey = "excludeGames"
 
@@ -206,10 +246,19 @@ enum Exclusions {
     ]
     private static let keycodeKey = "keycodeApps"
 
-    private(set) static var rules: [String: AppMode] = load()
+    nonisolated(unsafe) private(set) static var rules: [String: AppMode] = load()
     /// Apps that get text as key presses in the target layout, not as Unicode strings.
-    private(set) static var keycodeApps: Set<String> = Set(
-        defaults.stringArray(forKey: keycodeKey) ?? builtinKeycode)
+    nonisolated(unsafe) private(set) static var keycodeApps: Set<String> = loadKeycodeApps()
+
+    private static func loadKeycodeApps() -> Set<String> {
+        Set(defaults.stringArray(forKey: keycodeKey) ?? builtinKeycode)
+    }
+
+    private static func reload() {
+        rules = load()
+        keycodeApps = loadKeycodeApps()
+        gameCache = [:]
+    }
 
     static func setKeycode(_ enabled: Bool, for key: String) {
         if enabled { keycodeApps.insert(key) } else { keycodeApps.remove(key) }
@@ -221,7 +270,7 @@ enum Exclusions {
         guard let id = app.bundleIdentifier else { return false }
         return keycodeApps.contains(id)
     }
-    private static var gameCache: [String: Bool] = [:]
+    nonisolated(unsafe) private static var gameCache: [String: Bool] = [:]
 
     private static func load() -> [String: AppMode] {
         guard let stored = defaults.dictionary(forKey: rulesKey) as? [String: String] else {
@@ -240,6 +289,14 @@ enum Exclusions {
         save()
     }
 
+    /// Drops the app's own mode, so a prefix entry or the game category applies again. The
+    /// key-code flag is a separate choice and stays.
+    static func clearMode(for key: String) {
+        guard rules.removeValue(forKey: key) != nil else { return }
+        save()
+    }
+
+    /// Removes whole rows: the mode and the key-code flag.
     static func removeRules(_ keys: [String]) {
         for key in keys {
             rules[key] = nil
@@ -273,9 +330,15 @@ enum Exclusions {
     /// The mode without an entry of its own: a prefix entry, then the game category.
     static func defaultMode(for app: NSRunningApplication) -> AppMode {
         guard let id = app.bundleIdentifier else { return .normal }
-        let prefixes = rules.filter { $0.key.hasSuffix("*") && id.hasPrefix(String($0.key.dropLast())) }
-        if let longest = prefixes.max(by: { $0.key.count < $1.key.count }) { return longest.value }
+        if let mode = prefixMode(for: id) { return mode }
         return excludeGames && isGame(app, id: id) ? .manualOnly : .normal
+    }
+
+    /// The mode of the longest prefix entry ("com.jetbrains.*") that covers a bundle id.
+    static func prefixMode(for id: String) -> AppMode? {
+        guard !id.hasSuffix("*") else { return nil }
+        let prefixes = rules.filter { $0.key.hasSuffix("*") && id.hasPrefix(String($0.key.dropLast())) }
+        return prefixes.max(by: { $0.key.count < $1.key.count })?.value
     }
 
     /// Name and icon for a rule key.

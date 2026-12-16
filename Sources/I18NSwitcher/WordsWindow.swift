@@ -1,6 +1,7 @@
 import AppKit
 
 /// Words that are never corrected automatically: typed as they are printed, in their own layout.
+/// Manual and learned words share the list; the second column says which is which.
 final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private var window: NSWindow?
     private let table = NSTableView()
@@ -8,7 +9,8 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
     private let buttons = NSSegmentedControl()
     private let learnBox = NSButton(checkboxWithTitle: "Запоминать слово, если его исправление отменено ⇧⇧ или ⌥",
                                     target: nil, action: nil)
-    private var words: [String] = []
+    private let forgetButton = NSButton(title: "Забыть изученные", target: nil, action: nil)
+    private var words: [(word: String, learned: Bool)] = []
     var onLearnChanged: ((Bool) -> Void)?
 
     override init() {
@@ -25,7 +27,7 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     private func build() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 420),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 460),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "i18n-switcher — слова-исключения"
         window.isReleasedWhenClosed = false
@@ -34,8 +36,9 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
 
         let hint = NSTextField(wrappingLabelWithString:
             "Эти слова не исправляются автоматически. Пишите их так, как печатаете, например «git» или «ok». " +
-            "⇧⇧ и ⌥ для них работают.")
-        hint.frame = NSRect(x: 20, y: 358, width: 380, height: 48)
+            "⇧⇧ и ⌥ для них работают. Изученные — слова, исправление которых вы отменили. " +
+            "Список хранится открытым текстом в настройках на этом Mac.")
+        hint.frame = NSRect(x: 20, y: 362, width: 380, height: 84)
         hint.autoresizingMask = [.width, .minYMargin]
         hint.textColor = .secondaryLabelColor
         content.addSubview(hint)
@@ -57,9 +60,12 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         scroll.borderType = .bezelBorder
         let column = NSTableColumn(identifier: .init("word"))
         column.title = "Слово"
-        column.width = 360
+        column.width = 240
         table.addTableColumn(column)
-        table.headerView = nil
+        let source = NSTableColumn(identifier: .init("source"))
+        source.title = "Откуда"
+        source.width = 110
+        table.addTableColumn(source)
         table.allowsMultipleSelection = true
         table.usesAlternatingRowBackgroundColors = true
         table.dataSource = self
@@ -77,6 +83,13 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         buttons.autoresizingMask = [.maxXMargin, .maxYMargin]
         content.addSubview(buttons)
 
+        forgetButton.target = self
+        forgetButton.action = #selector(forgetLearned)
+        forgetButton.toolTip = "Удалить все изученные слова. Добавленные вручную останутся"
+        forgetButton.frame = NSRect(x: 196, y: 46, width: 210, height: 32)
+        forgetButton.autoresizingMask = [.minXMargin, .maxYMargin]
+        content.addSubview(forgetButton)
+
         learnBox.target = self
         learnBox.action = #selector(toggleLearn)
         learnBox.frame = NSRect(x: 20, y: 20, width: 380, height: 20)
@@ -89,15 +102,21 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
 
     @objc private func reload() {
         guard window != nil else { return }
-        words = WordExceptions.words
+        let learned = WordExceptions.learned
+        words = (WordExceptions.manual.map { ($0, false) } + learned.map { ($0, true) })
+            .sorted { $0.word < $1.word }
         table.reloadData()
+        forgetButton.title = learned.isEmpty ? "Забыть изученные" : "Забыть изученные (\(learned.count))"
+        forgetButton.isEnabled = !learned.isEmpty
         learnBox.state = Settings.learnFromUndo ? .on : .off
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { words.count }
 
     func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any? {
-        row < words.count ? words[row] : nil
+        guard row < words.count else { return nil }
+        if tableColumn?.identifier.rawValue == "source" { return words[row].learned ? "изучено" : "вручную" }
+        return words[row].word
     }
 
     @objc private func add() {
@@ -105,16 +124,27 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         guard !word.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         WordExceptions.add(word)
         field.stringValue = ""
-        if let row = words.firstIndex(of: word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+        let added = word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let row = words.firstIndex(where: { $0.word == added }) {
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             table.scrollRowToVisible(row)
         }
     }
 
     @objc private func removeSelected() {
-        let selected = table.selectedRowIndexes.compactMap { $0 < words.count ? words[$0] : nil }
+        let selected = table.selectedRowIndexes.compactMap { $0 < words.count ? words[$0].word : nil }
         guard !selected.isEmpty else { return }
         WordExceptions.remove(selected)
+    }
+
+    @objc private func forgetLearned() {
+        let alert = NSAlert()
+        alert.messageText = "Забыть изученные слова?"
+        alert.informativeText = "Слова, добавленные вручную, останутся."
+        alert.addButton(withTitle: "Забыть")
+        alert.addButton(withTitle: "Отмена")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        WordExceptions.forgetLearned()
     }
 
     @objc private func toggleLearn() {

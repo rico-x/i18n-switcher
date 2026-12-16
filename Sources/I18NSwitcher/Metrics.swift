@@ -39,6 +39,9 @@ final class Metrics: @unchecked Sendable {
         var manualMisses: [(pid_t, String)] = []
         /// The last words: app, length, layout and outcome, without the text.
         var recentWords: [(pid_t, String)] = []
+        /// Bundle id of each application when it came forward: the report names apps that have
+        /// quit since, and a reused pid does not take a word over to another app.
+        var appNames: [pid_t: String] = [:]
         var changed = false
     }
 
@@ -79,6 +82,18 @@ final class Metrics: @unchecked Sendable {
         }
     }
 
+    /// The main thread, on activation: remembers what this pid is called.
+    func noteApp(_ pid: pid_t, name: String?) {
+        guard pid > 0, let name else { return }
+        lock.withLockUnchecked { data in
+            data.appNames[pid] = name
+            guard data.appNames.count > 64 else { return }
+            // Keep the names the report can still print.
+            let used = Set(data.recentWords.map(\.0) + data.manualMisses.map(\.0) + [pid])
+            data.appNames = data.appNames.filter { used.contains($0.key) }
+        }
+    }
+
     func probe(_ line: String) {
         update { data in
             data.probes.append(line)
@@ -113,17 +128,17 @@ final class Metrics: @unchecked Sendable {
         lines.append("Замена, от отправки до прохождения последнего события: \(summary(data.injectRoundTrips))")
         lines.append("Смена раскладки, от вызова до уведомления системы: \(summary(data.switchLatencies))")
         var foreign = "Нажатий от других программ (пропущены): \(data.foreignKeys)"
-        if data.lastForeignPID > 0 { foreign += ", последнее от \(Self.name(data.lastForeignPID))" }
+        if data.lastForeignPID > 0 { foreign += ", последнее от \(Self.name(data.lastForeignPID, data.appNames))" }
         lines.append(foreign)
         if !data.manualMisses.isEmpty {
             lines.append("")
             lines.append("⇧⇧ или ⌥ без слова для исправления (приложение, состояние буфера):")
-            lines.append(contentsOf: data.manualMisses.map { "  \(Self.name($0.0)): \($0.1)" })
+            lines.append(contentsOf: data.manualMisses.map { "  \(Self.name($0.0, data.appNames)): \($0.1)" })
         }
         if !data.recentWords.isEmpty {
             lines.append("")
             lines.append("Последние слова (приложение: длина, раскладка, режим → решение; без текста):")
-            lines.append(contentsOf: data.recentWords.map { "  \(Self.name($0.0)): \($0.1)" })
+            lines.append(contentsOf: data.recentWords.map { "  \(Self.name($0.0, data.appNames)): \($0.1)" })
         }
         lines.append("")
         lines.append("Проверки поля (приложение, роль, решение):")
@@ -131,7 +146,8 @@ final class Metrics: @unchecked Sendable {
         return lines.joined(separator: "\n")
     }
 
-    private static func name(_ pid: pid_t) -> String {
+    private static func name(_ pid: pid_t, _ known: [pid_t: String]) -> String {
+        if let name = known[pid] { return name }
         if let app = NSRunningApplication(processIdentifier: pid) {
             return app.bundleIdentifier ?? app.localizedName ?? "pid \(pid)"
         }

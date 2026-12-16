@@ -98,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.caseHotkey = Settings.caseHotkey
             state.translitHotkey = Settings.translitHotkey
             state.learnFromUndo = Settings.learnFromUndo
-            state.wordExceptions = Set(WordExceptions.words)
+            state.wordExceptions = WordExceptions.words
             state.exceptionsVersion += 1
         }
 
@@ -180,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.applyRule()
         }
         NotificationCenter.default.addObserver(forName: WordExceptions.changed, object: nil, queue: .main) { [weak self] _ in
-            let words = Set(WordExceptions.words)
+            let words = WordExceptions.words
             self?.shared.update { state in
                 state.wordExceptions = words
                 state.exceptionsVersion += 1
@@ -278,6 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func activated(_ app: NSRunningApplication?) {
         guard let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
         frontApp = app
+        metrics.noteApp(app.processIdentifier, name: app.bundleIdentifier ?? app.localizedName)
         restoreLayout(for: app)
         let mode = Exclusions.mode(for: app)
         let keycodes = Exclusions.usesKeycodes(app)
@@ -314,7 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSSound(named: Settings.autoSwitch ? "Tink" : "Pop")?.play()
             refreshStatus()
         case .rejected(let word):
-            WordExceptions.add(word)
+            WordExceptions.learn(word)
         }
     }
 
@@ -360,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let app = self?.frontApp, let id = app.bundleIdentifier else { return }
             // Keep the list short: a choice equal to the default needs no entry.
             if mode == Exclusions.defaultMode(for: app) {
-                Exclusions.removeRules([id])
+                Exclusions.clearMode(for: id) // the key-code flag stays
             } else {
                 Exclusions.setMode(mode, for: id)
             }

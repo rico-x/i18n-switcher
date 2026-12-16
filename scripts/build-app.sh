@@ -3,6 +3,8 @@
 #   SANDBOX=1        App Sandbox build in build/sandbox/i18n-switcher.app (same bundle id, so
 #                    the Accessibility permission is shared; settings live in its container)
 #   UNIVERSAL=1      arm64 + x86_64 (default: this Mac's architecture)
+#   VERSION=…        CFBundleShortVersionString. Default: today's UTC date, YYYY.M.D
+#                    (releases take it from the tag, see scripts/release-version.sh)
 #   SIGN_IDENTITY=…  codesign identity. Default: the local certificate
 #                    "i18n-switcher Local Signing" if it is in the keychain (its
 #                    hash pins the designated requirement, so the Accessibility
@@ -10,8 +12,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION=${VERSION:-0.1.0}
-BUILD=$(date +%Y%m%d%H%M)
+VERSION=${VERSION:-$(date -u +%Y.%-m.%-d)}
+BUILD=$(date -u +%Y%m%d%H%M)
 APP=build/i18n-switcher.app
 ENTITLEMENTS=()
 if [[ "${SANDBOX:-0}" == 1 ]]; then
@@ -39,10 +41,11 @@ fi
 # Dictionaries built by i18n-dict; without them the app falls back to the small built-in lists.
 if ls Resources/dict/*.i18nd >/dev/null 2>&1; then
     mkdir -p "$APP/Contents/Resources/dict"
-    cp Resources/dict/*.i18nd "$APP/Contents/Resources/dict/"
+    cp Resources/dict/*.i18nd Resources/dict/NOTICE.md "$APP/Contents/Resources/dict/"
 else
     echo "warning: no Resources/dict/*.i18nd (swift run -c release i18n-dict), using built-in word lists" >&2
 fi
+cp LICENSE "$APP/Contents/Resources/LICENSE"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" Resources/Info.plist > "$APP/Contents/Info.plist"
 
 LOCAL_IDENTITY="i18n-switcher Local Signing"

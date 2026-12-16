@@ -126,7 +126,9 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
                 popup.addItem(withTitle: mode.title)
                 popup.lastItem?.representedObject = mode.rawValue
             }
-            popup.selectItem(at: AppMode.allCases.firstIndex(of: Exclusions.rules[key] ?? .normal) ?? 0)
+            // A row kept only for its key-code flag shows the mode that applies: a prefix entry's.
+            let mode = Exclusions.rules[key] ?? Exclusions.prefixMode(for: key) ?? .normal
+            popup.selectItem(at: AppMode.allCases.firstIndex(of: mode) ?? 0)
             popup.tag = row
             popup.target = self
             popup.action = #selector(modeChanged)

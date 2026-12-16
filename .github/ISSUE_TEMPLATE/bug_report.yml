@@ -36,7 +36,7 @@ body:
     id: versions
     attributes:
       label: Версии i18n-switcher и macOS
-      placeholder: i18n-switcher 0.1.1, macOS 26.2, Apple Silicon
+      placeholder: i18n-switcher 2026.12.16, macOS 26.2, Apple Silicon
     validations:
       required: true
   - type: input

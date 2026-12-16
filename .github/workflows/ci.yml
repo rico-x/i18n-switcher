@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner
+        type: choice
+        options: [macos-26, macos-26-intel]
+        default: macos-26
 
 permissions:
   contents: read
@@ -15,7 +21,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    # macos-26 is arm64. When those runners are short ("job was not acquired"), switch CI and
+    # releases to the Intel image: gh variable set MACOS_RUNNER --body macos-26-intel
+    runs-on: ${{ inputs.runner || vars.MACOS_RUNNER || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,13 +40,12 @@ jobs:
       - name: App bundle
         run: |
           ./scripts/build-app.sh
-          plutil -lint build/i18n-switcher.app/Contents/Info.plist
-          codesign --verify --strict build/i18n-switcher.app
-          test -s build/i18n-switcher.app/Contents/Resources/dict/en.i18nd
-          test -s build/i18n-switcher.app/Contents/Resources/dict/ru.i18nd
+          ./scripts/check-app.sh build/i18n-switcher.app
 
       - name: Sandbox bundle
-        run: SANDBOX=1 ./scripts/build-app.sh
+        run: |
+          SANDBOX=1 ./scripts/build-app.sh
+          ./scripts/check-app.sh build/sandbox/i18n-switcher.app
 
   # Workflows and shell scripts, on Linux: quick and off the macOS queue.
   lint:

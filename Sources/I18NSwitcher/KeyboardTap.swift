@@ -198,17 +198,24 @@ final class KeyboardTap: @unchecked Sendable {
         let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
         let autorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-        // A key while a modifier is down: a shortcut or a capital, not a gesture.
-        if down {
+        let isReplay = tag == Injector.replayTag
+        // A key while a modifier is down: a shortcut or a capital, not a gesture. A replay counts
+        // only once it is known to be current: a stale one, dropped below, must not cancel the
+        // selection request or the gesture of the field the user moved to.
+        if down && !isReplay {
             cancelSelection()
             interruptGestures()
         }
         refresh()
 
-        if tag == Injector.replayTag {
+        if isReplay {
             let held = HeldKey(keyCode: keyCode, down: down, flags: flags.rawValue, autorepeat: autorepeat,
                                sequence: UInt32(truncatingIfNeeded: userData))
             guard sequencer.replaySeen(held) else { return nil }
+            if down {
+                cancelSelection()
+                interruptGestures()
+            }
             currentKey = down ? held : nil
             let result = process(event, keyCode: keyCode, down: down, flags: flags)
             currentKey = nil
