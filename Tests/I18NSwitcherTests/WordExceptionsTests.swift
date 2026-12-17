@@ -6,8 +6,11 @@ import Testing
 @Suite(.serialized)
 struct WordExceptionsTests {
     private func withSuite(_ body: (UserDefaults) throws -> Void) rethrows {
-        let name = "i18n-switcher-tests-\(UUID().uuidString)"
+        // One name for every test of the suite: a removed domain still leaves an empty file in
+        // ~/Library/Preferences, so a new name each time would leave one file per test.
+        let name = "i18n-switcher-tests.word-exceptions"
         let suite = UserDefaults(suiteName: name)!
+        suite.removePersistentDomain(forName: name)
         let saved = WordExceptions.defaults
         WordExceptions.defaults = suite
         defer {

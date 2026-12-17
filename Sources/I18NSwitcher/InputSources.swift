@@ -20,6 +20,8 @@ final class InputSources: NSObject {
     private let shared: SharedState
     private let metrics: Metrics
     private var switchRequestedAt: UInt64 = 0
+    /// The report being published follows a switch of ours.
+    private var answered = false
     var onChange: (() -> Void)?
 
     init(shared: SharedState, metrics: Metrics) {
@@ -62,6 +64,7 @@ final class InputSources: NSObject {
     }
 
     @objc private func selectionChanged() {
+        answered = switchRequestedAt != 0
         if switchRequestedAt != 0 {
             metrics.appendSample(monotonicNow() &- switchRequestedAt, to: \.switchLatencies)
             switchRequestedAt = 0
@@ -115,10 +118,14 @@ final class InputSources: NSObject {
             let languages: [String] = property(source, kTISPropertyInputSourceLanguages) ?? []
             currentLabel = languages.first.map { String($0.prefix(2)).uppercased() } ?? "··"
         }
+        let answered = self.answered
+        self.answered = false
         shared.update {
             $0.current = index
             $0.systemCurrent = index
             $0.systemVersion += 1
+            $0.systemReportedAt = monotonicNow()
+            $0.systemReportAnswered = answered
         }
         SelfTest.trace.add("tis   current=\(id ?? "?") index=\(index.map(String.init) ?? "-")")
         onChange?()

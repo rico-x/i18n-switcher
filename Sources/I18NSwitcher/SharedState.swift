@@ -50,6 +50,9 @@ struct SharedSnapshot {
     var systemCurrent: Int?
     /// Bumped on every report of the system, so the tap sees changes it did not make.
     var systemVersion = 0
+    /// When the system last reported, and whether that report followed a switch of ours.
+    var systemReportedAt: UInt64 = 0
+    var systemReportAnswered = false
     var autoSwitch = true
     /// Auto-correction may act in the middle of a word.
     var midWord = true

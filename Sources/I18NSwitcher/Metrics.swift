@@ -44,6 +44,8 @@ final class Metrics: @unchecked Sendable {
         var manualMisses: [(pid_t, String)] = []
         /// The last words: app, length, layout and outcome, without the text.
         var recentWords: [(pid_t, String)] = []
+        /// Words dropped because a key came in another layout: the events before, without text.
+        var layoutIncidents: [(pid_t, String)] = []
         /// Bundle id of each application when it came forward: the report names apps that have
         /// quit since, and a reused pid does not take a word over to another app.
         var appNames: [pid_t: String] = [:]
@@ -141,6 +143,13 @@ final class Metrics: @unchecked Sendable {
             lines.append("")
             lines.append("⇧⇧ или ⌥ без слова для исправления (приложение, состояние буфера):")
             lines.append(contentsOf: data.manualMisses.map { "  \(Self.name($0.0, data.appNames)): \($0.1)" })
+        }
+        if !data.layoutIncidents.isEmpty {
+            lines.append("")
+            lines.append("Слова, сброшенные сменой раскладки (события перед сбросом, без текста):")
+            for (pid, text) in data.layoutIncidents {
+                lines.append("  \(Self.name(pid, data.appNames)): " + text)
+            }
         }
         if !data.recentWords.isEmpty {
             lines.append("")

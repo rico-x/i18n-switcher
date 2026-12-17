@@ -152,7 +152,9 @@ public struct TypingEngine: Sendable {
     /// `wordsFinished`. Never the word itself.
     public private(set) var lastOutcome = "—"
     public private(set) var wordsFinished = 0
-    private var lastClearAt: UInt64 = 0
+    public private(set) var lastClearAt: UInt64 = 0
+    /// The reason a word is dropped when its keys come in another layout than its first ones.
+    public static let layoutChangedReason = "раскладка сменилась посреди слова"
 
     private struct Recent: Sendable {
         var strokes: [KeyStroke]
@@ -247,7 +249,7 @@ public struct TypingEngine: Sendable {
             return false
         }
         if let wordLayout, wordLayout != layout {
-            resetText("раскладка сменилась посреди слова", now: event.timestamp)
+            resetText(Self.layoutChangedReason, now: event.timestamp)
         }
 
         if code == MacKey.space || code == MacKey.returnKey || code == MacKey.keypadEnter {

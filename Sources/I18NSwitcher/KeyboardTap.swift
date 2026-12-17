@@ -61,6 +61,10 @@ final class KeyboardTap: @unchecked Sendable {
     /// A layout switch this tap made, while the system may still give keys the previous layout's
     /// characters: Electron apps do for 100 ms and more. Without it such a key looks like a switch
     /// back by hand, and the word in the middle of which the layout was switched is lost.
+    /// Once the system has reported the new layout it holds until a key comes in that layout:
+    /// with "Automatically switch to a document's input source" keys in the address bar of
+    /// Firefox keep the previous layout's characters for many seconds, while Firefox prints the
+    /// new layout.
     private struct OwnSwitch {
         var from: Int
         var to: Int
@@ -68,9 +72,36 @@ final class KeyboardTap: @unchecked Sendable {
         var lastUse: UInt64
         /// The last report of the system seen: one for another layout ends the switch.
         var systemVersion: Int
+        /// The system has reported the new layout.
+        var confirmed = false
     }
     private var ownSwitch: OwnSwitch?
-    private static let ownSwitchWindow: UInt64 = 1_500_000_000
+    /// How long an unconfirmed switch waits for its first key in the new layout.
+    var ownSwitchWindow: UInt64 = 1_500_000_000
+
+    /// Events kept, without text, for the report of a word dropped because one of its keys came
+    /// in another layout than the first ones.
+    private struct LayoutEvent {
+        enum Kind: UInt8 { case key, own, system, app, apply, ownEnded }
+        /// How the tap chose the layout of a key.
+        enum Resolve: UInt8 { case current, special, noCharacter, replay, rewritten, caughtUp, match, ambiguous }
+        var kind: Kind
+        var time: UInt64
+        /// Key: the layout chosen; own: the target; system: the layout reported; apply: the target.
+        var layout = -1
+        /// Key: the selected layout before; own: the previous one.
+        var other = -1
+        var resolve = Resolve.current
+        /// Key: the word length after it; apply: the Backspaces.
+        var count = 0
+        /// Key: 0 a character, 1 Space, 2 Return, 3 Backspace; system: 1 if it followed our switch;
+        /// apply: 1 if it was posted.
+        var flag = 0
+    }
+    private var layoutEvents: [LayoutEvent] = []
+    private var lastResolve = LayoutEvent.Resolve.current
+    private var seenSystemVersion = 0
+    private static let layoutEventCount = 40
     private var timeoutTimer: CFRunLoopTimer?
 
     init(shared: SharedState, metrics: Metrics, probe: FocusProbe, acceptsTestInput: Bool = false,
@@ -273,11 +304,19 @@ final class KeyboardTap: @unchecked Sendable {
                                 capsLock: flags.contains(.maskAlphaShift),
                                 shortcutModifier: !flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate]),
                                 timestamp: monotonicNow())
+        let current = snapshot.current
         let layout = resolveLayout(event, keyCode: keyCode, info: info)
         let wasEmpty = engine.currentWordLength == 0
         let length = engine.currentWordLength, finished = engine.wordsFinished
         activeContext = engine.contextGeneration
         let swallow = engine.keyDown(info, layout: layout) { self.apply($0) }
+        noteLayoutEvent(LayoutEvent(kind: .key, time: info.timestamp, layout: layout ?? -1, other: current ?? -1,
+                                    resolve: lastResolve, count: engine.currentWordLength,
+                                    flag: keyCode == MacKey.space ? 1 : keyCode == MacKey.returnKey ? 2
+                                        : keyCode == MacKey.delete ? 3 : 0))
+        if engine.lastClear == TypingEngine.layoutChangedReason && engine.lastClearAt == info.timestamp {
+            reportLayoutIncident(length: length, now: info.timestamp)
+        }
         if engine.wordsFinished != finished { noteWord(length: length, layout: layout) }
         if acceptsTestInput {
             SelfTest.trace.add("tap   key kc=\(keyCode) layout=\(layout.map(String.init) ?? "-") current=\(snapshot.current.map(String.init) ?? "-") word=\(engine.currentWordLength) swallow=\(swallow)")
@@ -494,7 +533,10 @@ final class KeyboardTap: @unchecked Sendable {
             }
             return postImmediately(steps)
         }
-        guard postImmediately(Injector.plan(replacement)) else { return false }
+        let posted = postImmediately(Injector.plan(replacement))
+        noteLayoutEvent(LayoutEvent(kind: .apply, time: monotonicNow(), layout: target ?? -1,
+                                    count: replacement.remove, flag: posted ? 1 : 0))
+        guard posted else { return false }
         if let target { switchLayout(to: target) }
         return true
     }
@@ -581,6 +623,7 @@ final class KeyboardTap: @unchecked Sendable {
     /// A deferred switch becomes visible only once its events have passed the tap.
     private func recordSwitch(from previous: Int?, to target: Int) {
         if let previous, previous != target {
+            noteLayoutEvent(LayoutEvent(kind: .own, time: monotonicNow(), layout: target, other: previous))
             ownSwitch = OwnSwitch(from: previous, to: target, lastUse: monotonicNow(),
                                   systemVersion: shared.read().systemVersion)
         } else {
@@ -648,6 +691,7 @@ final class KeyboardTap: @unchecked Sendable {
             engine.setLayouts(state.layouts)
         }
         if state.appVersion != appVersion {
+            noteLayoutEvent(LayoutEvent(kind: .app, time: monotonicNow()))
             appVersion = state.appVersion
             ownSwitch = nil
             resetContext("другое приложение", focusChanged: true)
@@ -660,10 +704,17 @@ final class KeyboardTap: @unchecked Sendable {
         engine.correctsMidWord = state.midWord && !state.boundaryOnly
         // The system reported a layout: ours confirms the switch, any other one (⌃Space, the menu,
         // another app's layout) ends it, even with no key typed in between.
+        if state.systemVersion != seenSystemVersion {
+            seenSystemVersion = state.systemVersion
+            noteLayoutEvent(LayoutEvent(kind: .system, time: state.systemReportedAt, layout: state.systemCurrent ?? -1,
+                                        flag: state.systemReportAnswered ? 1 : 0))
+        }
         if let own = ownSwitch, state.systemVersion != own.systemVersion {
             if state.systemCurrent == own.to {
                 ownSwitch?.systemVersion = state.systemVersion
+                ownSwitch?.confirmed = true
             } else {
+                noteLayoutEvent(LayoutEvent(kind: .ownEnded, time: monotonicNow(), layout: own.to))
                 ownSwitch = nil
             }
         }
@@ -705,42 +756,106 @@ final class KeyboardTap: @unchecked Sendable {
     /// The layout that produced this key: the selected one, unless the character in the event
     /// matches exactly one other layout (the notification about a switch has not arrived yet).
     private func resolveLayout(_ event: CGEvent, keyCode: UInt16, info: KeyEventInfo) -> Int? {
+        lastResolve = .current
         guard let current = snapshot.current, current < snapshot.layouts.count else { return nil }
-        if keyCode == MacKey.space || keyCode == MacKey.returnKey || keyCode == MacKey.delete { return current }
+        if keyCode == MacKey.space || keyCode == MacKey.returnKey || keyCode == MacKey.delete {
+            lastResolve = .special
+            return current
+        }
         var length = 0
         unicode.withUnsafeMutableBufferPointer { buffer in
             event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &length,
                                            unicodeString: buffer.baseAddress)
         }
-        guard length == 1 else { return current }
+        guard length == 1 else {
+            lastResolve = .noCharacter
+            return current
+        }
         let typed = UInt32(unicode[0])
         let stroke = KeyStroke(keyCode: keyCode, shift: info.shift, capsLock: info.capsLock)
         let layouts = snapshot.layouts
         if let own = ownSwitch, own.from < layouts.count, own.to < layouts.count {
             // Held keys come back with the characters the tap gave them: no sign the system caught up.
-            if event.getIntegerValueField(.eventSourceUserData) >> 32 == Injector.replayTag { return own.to }
+            if event.getIntegerValueField(.eventSourceUserData) >> 32 == Injector.replayTag {
+                lastResolve = .replay
+                return own.to
+            }
             let intended = layouts[own.to].scalarValue(stroke)
+            let previous = layouts[own.from].scalarValue(stroke)
             let now = monotonicNow()
-            if typed == intended || now &- own.lastUse > Self.ownSwitchWindow {
+            // A digit or a sign both layouts share tells nothing.
+            if (typed == intended && intended != previous) || (!own.confirmed && now &- own.lastUse > ownSwitchWindow) {
+                lastResolve = .caughtUp
                 ownSwitch = nil // the system has caught up, or it is too late to tell
-            } else if layouts[own.from].scalarValue(stroke) == typed, intended != 0, intended <= 0xFFFF,
+            } else if previous == typed, intended != previous, intended != 0, intended <= 0xFFFF,
                       !info.shortcutModifier {
                 var value = UniChar(intended)
                 event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &value)
                 ownSwitch?.lastUse = now
                 metrics.update { $0.rewrittenKeys += 1 }
                 if acceptsTestInput { SelfTest.trace.add("tap   key kc=\(keyCode) переписана в раскладку \(own.to)") }
+                lastResolve = .rewritten
                 return own.to
             }
         }
         if layouts[current].scalarValue(stroke) == typed { return current }
         var match: Int?
         for index in layouts.indices where index != current && layouts[index].scalarValue(stroke) == typed {
-            if match != nil { return current }
+            if match != nil {
+                lastResolve = .ambiguous
+                return current
+            }
             match = index
         }
-        if let match { snapshot.current = match }
+        if let match {
+            snapshot.current = match
+            lastResolve = .match
+        }
         return match ?? current
+    }
+
+    private func noteLayoutEvent(_ event: LayoutEvent) {
+        if layoutEvents.count == Self.layoutEventCount { layoutEvents.removeFirst() }
+        layoutEvents.append(event)
+    }
+
+    /// The word of `length` keys was dropped at the key just noted: the events before it go to
+    /// the report, timed from that key.
+    private func reportLayoutIncident(length: Int, now: UInt64) {
+        let layouts = snapshot.layouts
+        func name(_ index: Int) -> String {
+            index >= 0 && index < layouts.count ? layouts[index].language?.shortName ?? "?" : "—"
+        }
+        let keyNames = ["знак", "пробел", "Enter", "Backspace"]
+        let resolveNames: [LayoutEvent.Resolve: String] = [
+            .current: "символ выбранной", .special: "без символа, выбранная", .noCharacter: "без символа, выбранная",
+            .replay: "повтор, наша", .rewritten: "символ прежней, переписан в нашу",
+            .caughtUp: "символ нашей, система догнала", .match: "символ другой раскладки", .ambiguous: "символ нескольких, выбранная",
+        ]
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        var lines = ["\(formatter.string(from: Date())), слово \(length) зн."]
+        for event in layoutEvents.sorted(by: { $0.time < $1.time })
+        where now &- event.time < 5_000_000_000 || event.time > now {
+            let ms = (Int64(bitPattern: event.time) - Int64(bitPattern: now)) / 1_000_000
+            let text: String
+            switch event.kind {
+            case .key:
+                text = "клавиша (\(keyNames[event.flag])) → \(name(event.layout)): \(resolveNames[event.resolve] ?? "?"), выбрана была \(name(event.other)), слово \(event.count)"
+            case .own: text = "наше переключение \(name(event.other)) → \(name(event.layout))"
+            case .ownEnded: text = "наше переключение на \(name(event.layout)) снято отчётом системы"
+            case .system: text = "система сообщила \(name(event.layout))\(event.flag == 1 ? " (после нашего запроса)" : " (не наш запрос)")"
+            case .app: text = "другое приложение"
+            case .apply: text = "замена: \(event.count) Backspace\(event.layout >= 0 ? ", переключить на \(name(event.layout))" : "")\(event.flag == 1 ? "" : ", не отправлена")"
+            }
+            lines.append(String(format: "%+6d мс  ", ms) + text)
+        }
+        let pid = snapshot.frontmostPID
+        let report = lines.joined(separator: "\n    ")
+        metrics.update { data in
+            data.layoutIncidents.append((pid, report))
+            if data.layoutIncidents.count > 5 { data.layoutIncidents.removeFirst() }
+        }
     }
 
     /// Posted by another process: not from the HID system and with a source process.

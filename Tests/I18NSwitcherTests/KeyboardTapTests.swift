@@ -295,6 +295,66 @@ struct KeyboardTapTests {
         #expect(h.press(2))
     }
 
+    /// Presses a key that comes with the US character, as the system gives it before it catches
+    /// up with a switch; returns the character the event carries after the tap.
+    private func pressStale(_ h: Harness, _ code: UInt16) -> String {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
+        event.flags = []
+        var c = UniChar(KeyLayout.fixtureUS.scalarValue(KeyStroke(keyCode: code, shift: false)))
+        event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
+        _ = h.tap.handle(.keyDown, event)
+        var length = 0
+        var out = [UniChar](repeating: 0, count: 2)
+        event.keyboardGetUnicodeString(maxStringLength: 2, actualStringLength: &length, unicodeString: &out)
+        return String(utf16CodeUnits: out, count: length)
+    }
+
+    /// Corrects "ghbdtn " by a plain replacement and lets the system report Russian or not.
+    private func switchToRussian(confirmed: Bool) throws -> Harness {
+        let h = Harness()
+        h.shared.update { $0.keycodeTyping = false }
+        h.tap.ownSwitchWindow = 1_000_000
+        try h.correct()
+        h.runMain()
+        #expect(h.selections == [KeyLayout.fixtureRussianPC.id])
+        #expect(h.deliver().allSatisfy { $0 })
+        if confirmed {
+            h.shared.update {
+                $0.current = 1
+                $0.systemCurrent = 1
+                $0.systemVersion += 1
+            }
+        }
+        Thread.sleep(forTimeInterval: 0.01)
+        return h
+    }
+
+    /// Firefox's address bar with per-document input sources: the system has reported Russian and
+    /// Firefox prints it, but for seconds the keys still carry the US characters. The word stays
+    /// Russian and is not dropped at the space.
+    @Test func confirmedSwitchOutlastsTheWindow() throws {
+        let h = try switchToRussian(confirmed: true)
+        let typed = KeyLayout.fixtureUS.strokes(for: "ghbdtn")!.map { pressStale(h, $0.keyCode) }.joined()
+        #expect(typed == "привет")
+        #expect(h.press(MacKey.space))
+        let report = try #require(h.metrics.report())
+        #expect(!report.contains(TypingEngine.layoutChangedReason))
+    }
+
+    /// A digit is the same in both layouts: it does not end the switch.
+    @Test func sharedKeyKeepsTheSwitch() throws {
+        let h = try switchToRussian(confirmed: true)
+        #expect(pressStale(h, KeyLayout.fixtureUS.stroke(for: "1")!.keyCode) == "1")
+        #expect(pressStale(h, KeyLayout.fixtureUS.stroke(for: "g")!.keyCode) == "п")
+    }
+
+    /// Without a report of the system the switch is not trusted past the window: the keys are
+    /// taken as typed.
+    @Test func unconfirmedSwitchEndsAfterTheWindow() throws {
+        let h = try switchToRussian(confirmed: false)
+        #expect(pressStale(h, KeyLayout.fixtureUS.stroke(for: "g")!.keyCode) == "g")
+    }
+
     @Test func staleEventsCannotCompleteANewBatch() throws {
         let h = Harness()
         try h.correct()
