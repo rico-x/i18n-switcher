@@ -488,6 +488,36 @@ struct KeySequencerTests {
         #expect(s.takeFlush().isEmpty)
     }
 
+    @Test func clickDropsTheRestOfAReplacementInFlight() {
+        var s = KeySequencer()
+        s.injected(count: 4)
+        _ = s.user(key(1)) // typed in the old field, held behind the replacement
+        let first = s.injectedSeen() // reached the old field before the click
+        #expect(first)
+        s.discardInFlight()
+        #expect(!s.isIdle)
+        let rest = (0..<3).map { _ in s.injectedSeen() }
+        #expect(rest == [false, false, false])
+        #expect(s.isIdle)
+        #expect(s.takeFlush().isEmpty)
+        let typed = s.user(key(2)) // the new field
+        #expect(typed)
+        s.injected(count: 2) // the next replacement passes again
+        let next = s.injectedSeen()
+        #expect(next)
+    }
+
+    @Test func timeoutForgetsDroppedEvents() {
+        var s = KeySequencer()
+        s.injected(count: 3)
+        s.discardInFlight()
+        s.timeout()
+        #expect(s.isIdle)
+        s.injected(count: 1)
+        let next = s.injectedSeen()
+        #expect(next)
+    }
+
     @Test func timeoutReleasesHeldKeys() {
         var s = KeySequencer()
         s.injected(count: 4)

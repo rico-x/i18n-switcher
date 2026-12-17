@@ -45,7 +45,10 @@ final class InputSources: NSObject {
         guard let entry = entries.first(where: { $0.id == id }) else { return false }
         switchRequestedAt = monotonicNow()
         SelfTest.trace.add("tis   select \(id)")
-        guard TISSelectInputSource(entry.source) == noErr else {
+        let status = TISSelectInputSource(entry.source)
+        metrics.appendSample(monotonicNow() &- switchRequestedAt, to: \.switchCalls)
+        metrics.update { $0.switchCallCount += 1 }
+        guard status == noErr else {
             switchRequestedAt = 0
             return false
         }

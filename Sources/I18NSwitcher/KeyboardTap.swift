@@ -186,7 +186,8 @@ final class KeyboardTap: @unchecked Sendable {
                 // An older unnumbered event cannot acknowledge a numbered batch.
                 return Unmanaged.passUnretained(event)
             }
-            sequencer.injectedSeen()
+            // The rest of a replacement cut short by a click.
+            guard sequencer.injectedSeen() else { return nil }
             if sequencer.injectPending == 0 && injectStartedAt != 0 {
                 metrics.appendSample(monotonicNow() &- injectStartedAt, to: \.injectRoundTrips)
                 injectStartedAt = 0
@@ -674,6 +675,11 @@ final class KeyboardTap: @unchecked Sendable {
         cancelSelection()
         if injectStartedAt != 0 && shared.read().pendingKeycodes != nil {
             cancelKeycodes(discardHeld: true)
+        } else if focusChanged && sequencer.injectPending > 0 {
+            // Posted, but the click is ahead of the rest: it must not reach the place clicked.
+            sequencer.discardInFlight()
+            injectStartedAt = 0
+            metrics.update { $0.cutReplacements += 1 }
         } else if focusChanged && sequencer.replayPending > 0 && sequencer.injectPending == 0 {
             // The replacement finished, but its held keys have not reached the field yet.
             sequencer.cancelInjection(discardHeld: true)

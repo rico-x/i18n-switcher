@@ -25,6 +25,9 @@ public struct HeldKey: Sendable, Equatable {
 public struct KeySequencer: Sendable {
     public private(set) var injectPending = 0
     public private(set) var replayPending = 0
+    /// Replacement events already posted that are dropped when they come back: the focus moved
+    /// ahead of them.
+    public private(set) var injectDiscarding = 0
     private var held: [HeldKey] = []
     private var nextSequence: UInt32 = 1
     private var discardedBefore: UInt32?
@@ -33,7 +36,7 @@ public struct KeySequencer: Sendable {
 
     public init() {}
 
-    public var isIdle: Bool { injectPending == 0 && replayPending == 0 && held.isEmpty }
+    public var isIdle: Bool { injectPending == 0 && replayPending == 0 && injectDiscarding == 0 && held.isEmpty }
     public var heldCount: Int { held.count }
 
     /// A fresh user key. Returns false if it was held.
@@ -54,9 +57,15 @@ public struct KeySequencer: Sendable {
         injectPending += count
     }
 
-    /// One of our replacement events passed the tap.
-    public mutating func injectedSeen() {
+    /// One of our replacement events passed the tap. Returns false if it is to be dropped.
+    @discardableResult
+    public mutating func injectedSeen() -> Bool {
+        if injectDiscarding > 0 {
+            injectDiscarding -= 1
+            return false
+        }
         if injectPending > 0 { injectPending -= 1 }
+        return true
     }
 
     /// One of our replayed keys passed the tap. Returns true to process it now, false if a
@@ -84,6 +93,7 @@ public struct KeySequencer: Sendable {
     public mutating func timeout() {
         injectPending = 0
         replayPending = 0
+        injectDiscarding = 0
     }
 
     /// Cancel an unsent replacement. After focus loss, even a replay already
@@ -95,6 +105,14 @@ public struct KeySequencer: Sendable {
             held.removeAll(keepingCapacity: true)
             replayPending = 0
         }
+    }
+
+    /// A click came ahead of replacement events already posted: delivered now, they would land in
+    /// the field clicked or at the new caret. They and the keys held behind them are dropped; the
+    /// old field may keep part of the replacement.
+    public mutating func discardInFlight() {
+        injectDiscarding += injectPending
+        cancelInjection(discardHeld: true)
     }
 
     /// Gives back a key that a replacement consumed and never delivered, at its arrival place:

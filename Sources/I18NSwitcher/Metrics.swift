@@ -25,9 +25,14 @@ final class Metrics: @unchecked Sendable {
         var blockedByField = 0
         var heldKeys = 0
         var timeouts = 0
+        /// Replacements whose last events came after a click and were dropped.
+        var cutReplacements = 0
         var tapReenabled = 0
         var injectRoundTrips: [UInt64] = []
         var switchLatencies: [UInt64] = []
+        /// How long the call that selects a layout keeps the main thread.
+        var switchCalls: [UInt64] = []
+        var switchCallCount = 0
         var replayLayoutMisses = 0
         /// Keys that came with the previous layout's character right after a switch and were
         /// given the new layout's one.
@@ -125,8 +130,10 @@ final class Metrics: @unchecked Sendable {
         lines.append("Задержано нажатий на время замены: \(data.heldKeys), повторов без символа раскладки: \(data.replayLayoutMisses), " +
                      "нажатий в старой раскладке сразу после переключения (исправлены): \(data.rewrittenKeys)")
         lines.append("Таймаутов ожидания своих событий: \(data.timeouts), перезапусков tap: \(data.tapReenabled)")
+        lines.append("Замен, прерванных щелчком (остаток не доставлен): \(data.cutReplacements)")
         lines.append("Замена, от отправки до прохождения последнего события: \(summary(data.injectRoundTrips))")
         lines.append("Смена раскладки, от вызова до уведомления системы: \(summary(data.switchLatencies))")
+        lines.append("Смена раскладки, сам вызов (главный поток занят): \(summary(data.switchCalls))")
         var foreign = "Нажатий от других программ (пропущены): \(data.foreignKeys)"
         if data.lastForeignPID > 0 { foreign += ", последнее от \(Self.name(data.lastForeignPID, data.appNames))" }
         lines.append(foreign)

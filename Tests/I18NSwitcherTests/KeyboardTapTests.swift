@@ -200,6 +200,35 @@ struct KeyboardTapTests {
         #expect(h.press(1))
     }
 
+    @Test func clickDropsTheRestOfAnUnnumberedReplacement() throws {
+        let h = Harness()
+        h.shared.update { $0.keycodeTyping = false }
+        for stroke in KeyLayout.fixtureUS.strokes(for: "ghbdtn")! {
+            let passed = h.press(stroke.keyCode)
+            try #require(passed)
+        }
+        let passed = h.press(MacKey.space)
+        try #require(!passed)
+        let events = h.sent
+        h.sent.removeAll()
+        try #require(events.count > 2)
+        #expect(h.tap.handle(events[0].type, events[0]) != nil) // reached the old field
+        h.click()
+        #expect(events.dropFirst().allSatisfy { h.tap.handle($0.type, $0) == nil })
+        #expect(h.metrics.report()?.contains("Замен, прерванных щелчком (остаток не доставлен): 1") == true)
+        #expect(h.press(1))
+    }
+
+    @Test func clickAfterAnUnnumberedReplacementChangesNothing() throws {
+        let h = Harness()
+        h.shared.update { $0.keycodeTyping = false }
+        for stroke in KeyLayout.fixtureUS.strokes(for: "ghbdtn ")! { h.press(stroke.keyCode) }
+        #expect(h.deliver().allSatisfy { $0 })
+        h.click()
+        #expect(h.metrics.report()?.contains("Замен, прерванных щелчком (остаток не доставлен): 0") == true)
+        #expect(h.press(1))
+    }
+
     @Test func clickAfterReplacementDiscardsOnlyOldReplays() throws {
         let h = Harness()
         try h.correct()

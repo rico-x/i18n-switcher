@@ -27,6 +27,34 @@ final class TraceLog: @unchecked Sendable {
     }
 }
 
+/// The longest wait of a block queued to the main thread while it runs, in milliseconds:
+/// a stall there delays the switch of the layout and, in the test, its own typing.
+final class MainThreadWatchdog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = true
+    private var worst: Double = 0
+    private let done = DispatchSemaphore(value: 0)
+
+    init() {
+        Thread.detachNewThread { [self] in
+            while lock.withLock({ running }) {
+                let start = monotonicNow()
+                DispatchQueue.main.sync {}
+                let waited = Double(monotonicNow() &- start) / 1_000_000
+                lock.withLock { worst = max(worst, waited) }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+            done.signal()
+        }
+    }
+
+    func stop() -> Double {
+        lock.withLock { running = false }
+        done.wait()
+        return lock.withLock { worst }
+    }
+}
+
 final class SelfTest: NSObject {
     static let trace = TraceLog()
     static let tag: Int64 = 0x4931_3854 // "I18T"
@@ -36,7 +64,7 @@ final class SelfTest: NSObject {
         .appendingPathComponent("Library/Logs/i18n-switcher/selftest.txt")
 
     private struct Aborted: Error { let reason: String }
-    private enum Field { case text, secure }
+    private enum Field { case text, secure, other }
 
     private let inputSources: InputSources
     private let shared: SharedState
@@ -44,6 +72,8 @@ final class SelfTest: NSObject {
     private let window: NSWindow
     private let textView: NSTextView
     private let secureField: NSSecureTextField
+    /// A second plain field: where the focus goes in the focus scenarios.
+    private let otherField: NSTextField
     private let source = CGEventSource(stateID: .privateState)
     private var lines: [String] = []
     private var failures = 0
@@ -53,11 +83,11 @@ final class SelfTest: NSObject {
         self.inputSources = inputSources
         self.shared = shared
         self.metrics = metrics
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 220), styleMask: [.titled],
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 260), styleMask: [.titled],
                           backing: .buffered, defer: false)
         window.title = "i18n-switcher — самопроверка, не трогайте клавиатуру"
         window.isReleasedWhenClosed = false
-        let scroll = NSScrollView(frame: NSRect(x: 20, y: 70, width: 480, height: 130))
+        let scroll = NSScrollView(frame: NSRect(x: 20, y: 110, width: 480, height: 130))
         textView = NSTextView(frame: scroll.bounds)
         textView.isRichText = false
         textView.isContinuousSpellCheckingEnabled = false
@@ -68,7 +98,9 @@ final class SelfTest: NSObject {
         textView.isAutomaticTextCompletionEnabled = false
         scroll.documentView = textView
         secureField = NSSecureTextField(frame: NSRect(x: 20, y: 25, width: 480, height: 24))
+        otherField = NSTextField(frame: NSRect(x: 20, y: 68, width: 480, height: 24))
         window.contentView?.addSubview(scroll)
+        window.contentView?.addSubview(otherField)
         window.contentView?.addSubview(secureField)
         super.init()
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -242,6 +274,7 @@ final class SelfTest: NSObject {
         try clipboardScenarios()
         try keycodeScenarios()
         try midWordScenarios()
+        try focusScenarios()
         setMode(.manualOnly)
         try check("Без автоисправления: слово не трогается", from: .english, expected: "ghbdtn ", layout: .english) {
             try type("ghbdtn ")
@@ -528,13 +561,29 @@ final class SelfTest: NSObject {
         var failed = 0
         var samples: [String] = []
         var durations: [Double] = []
-        for _ in 0..<rounds {
+        var slow: [String] = []
+        for round in 1...rounds {
             try prepare(.text, layout: .english)
+            var callsBefore = 0
+            metrics.update { callsBefore = $0.switchCallCount }
+            let watchdog = MainThreadWatchdog()
             let started = Date()
             try type("ghbdtn rfr ltkf ", delay: delay)
+            let typed = Date()
             let ok = (try? waitText(expected, timeout: 1.5)) != nil
+            let stall = watchdog.stop()
             if ok {
-                durations.append(Date().timeIntervalSince(started) * 1000)
+                let duration = Date().timeIntervalSince(started) * 1000
+                durations.append(duration)
+                let waited = Date().timeIntervalSince(typed) * 1000
+                if waited > 50 && slow.count < 5 {
+                    var calls: [UInt64] = []
+                    metrics.update { calls = Array($0.switchCalls.suffix(min($0.switchCallCount - callsBefore, $0.switchCalls.count))) }
+                    let longest = Double(calls.max() ?? 0) / 1_000_000
+                    slow.append(String(format: "раунд %d: %.0f мс, из них набор %.0f, ожидание текста %.0f; "
+                        + "главный поток не отвечал до %.0f мс, смена раскладки (%d) держала его до %.0f мс", round,
+                        duration, typed.timeIntervalSince(started) * 1000, waited, stall, calls.count, longest))
+                }
             } else {
                 failed += 1
                 let actual = text()
@@ -548,6 +597,7 @@ final class SelfTest: NSObject {
         lines.append("\(failed == 0 ? "OK  " : "FAIL") \(name): \(rounds - failed)/\(rounds) верно, " +
                      String(format: "до готового текста медиана %.1f мс, максимум %.1f мс", median, worst))
         for sample in samples { lines.append("       получено: \(sample.debugDescription)") }
+        for line in slow { lines.append("       " + line) }
     }
 
     /// Every key whose character differs between the two layouts (plain and with Shift), typed alone
@@ -610,13 +660,147 @@ final class SelfTest: NSObject {
         if !ok { lines.append(contentsOf: trace.map { "       " + $0 }) }
     }
 
+    // MARK: Focus
+
+    /// The focus moves after a word: by a click into another field, or to another app and back.
+    /// The word stays where it was typed, and the new field gets neither a Backspace nor the text
+    /// of a replacement begun in the old one.
+    private func focusScenarios() throws {
+        try focusCheck("Щелчок в другое поле: слово из прежнего не исправляется", old: ["ghbdtn"], new: "abc ",
+                       layout: .english) {
+            try type("ghbdtn")
+            try click(otherField)
+            try type(" ")
+        }
+        try focusCheck("Щелчок в другое поле: ⇧⇧ не трогает прежнее слово", old: ["ghbdtn"], new: "abc",
+                       layout: .russian) {
+            try type("ghbdtn")
+            try click(otherField)
+            try doubleShift()
+        }
+        try focusCheck("Другое приложение и обратно: слово не продолжается", old: ["ghbdtn "], new: "abc",
+                       layout: .english) {
+            try type("ghbdtn")
+            try visitFinder()
+            try type(" ")
+        }
+        try clickRace("Щелчок сразу после исправляющего пробела", keycodes: false)
+        try clickRace("Щелчок сразу после исправляющего пробела, коды клавиш", keycodes: true)
+    }
+
+    /// The old field ends with one of `old`, the other field (it starts with "abc") with `new`.
+    private func focusCheck(_ name: String, old allowed: [String], new expected: String, layout expectedLayout: Language,
+                            body: () throws -> Void) throws {
+        try prepare(.text, layout: .english)
+        DispatchQueue.main.sync { otherField.stringValue = "abc" }
+        _ = Self.trace.take()
+        try body()
+        Thread.sleep(forTimeInterval: 0.3)
+        let oldOK = (try? waitFor(seconds: 1, "") { allowed.contains(self.text()) }) != nil
+        let newOK = text(.other) == expected
+        let layoutOK = (try? waitFor(seconds: 1, "") { self.currentLanguage() == expectedLayout }) != nil
+        let ok = oldOK && newOK && layoutOK
+        if !ok { failures += 1 }
+        var line = "\(ok ? "OK  " : "FAIL") \(name)"
+        if !oldOK { line += ": в прежнем поле \(text().debugDescription)" }
+        if !newOK { line += ": в новом поле \(text(.other).debugDescription) вместо \(expected.debugDescription)" }
+        if !layoutOK { line += ": раскладка \(currentLanguage()?.shortName ?? "?") вместо \(expectedLayout.shortName)" }
+        lines.append(line)
+        let trace = Self.trace.take()
+        if !ok { lines.append(contentsOf: trace.map { "       " + $0 }) }
+    }
+
+    /// A click lands while the correction of the word before is on its way, at several delays
+    /// after the space. The replacement finishes in the old field or not at all; the new field
+    /// keeps "abc".
+    private func clickRace(_ name: String, keycodes: Bool) throws {
+        shared.update { $0.keycodeTyping = keycodes }
+        defer { shared.update { $0.keycodeTyping = false } }
+        let delays: [TimeInterval] = [0, 0, 0, 0.0005, 0.001, 0.002, 0.004, 0.008, 0.016, 0.03]
+        var outcomes: [String: Int] = [:]
+        var wrong: [String] = []
+        for delay in delays {
+            try prepare(.text, layout: .english)
+            DispatchQueue.main.sync { otherField.stringValue = "abc" }
+            _ = Self.trace.take()
+            try type("ghbdtn")
+            try press(MacKey.space)
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+            try click(otherField, waitForFocus: false)
+            Thread.sleep(forTimeInterval: 0.4)
+            let old = text(), new = text(.other)
+            outcomes[old, default: 0] += 1
+            if new != "abc" || !["привет ", "ghbdtn ", "ghbdtn"].contains(old) {
+                wrong.append("\(Int(delay * 1_000_000)) мкс: прежнее \(old.debugDescription), новое \(new.debugDescription)")
+                if wrong.count == 1 { lines.append(contentsOf: Self.trace.take().suffix(40).map { "       " + $0 }) }
+            }
+        }
+        let ok = wrong.isEmpty
+        if !ok { failures += 1 }
+        let seen = outcomes.sorted { $0.value > $1.value }.map { "\($0.key.debugDescription) \($0.value)" }
+            .joined(separator: ", ")
+        lines.append("\(ok ? "OK  " : "FAIL") \(name): \(delays.count - wrong.count)/\(delays.count), "
+            + "в прежнем поле \(seen)" + (ok ? "" : "; " + wrong.joined(separator: "; ")))
+    }
+
+    /// A left click in the middle of `view`, through the event stream as a mouse would send it.
+    private func click(_ view: NSView, waitForFocus: Bool = true) throws {
+        try ensureFocus()
+        let point: CGPoint = DispatchQueue.main.sync {
+            let rect = window.convertToScreen(view.convert(view.bounds, to: nil))
+            let top = NSScreen.screens.first?.frame.maxY ?? rect.maxY
+            return CGPoint(x: rect.midX, y: top - rect.midY)
+        }
+        Self.trace.add("test  click \(Int(point.x)),\(Int(point.y))")
+        for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
+            guard let event = CGEvent(mouseEventSource: source, mouseType: kind, mouseCursorPosition: point,
+                                      mouseButton: .left) else { continue }
+            event.setIntegerValueField(.eventSourceUserData, value: Self.tag << 32)
+            event.post(tap: .cghidEventTap)
+        }
+        guard waitForFocus else { return }
+        try waitFor(seconds: 1, "щелчок не перевёл фокус в другое поле") {
+            DispatchQueue.main.sync { self.otherField.currentEditor() != nil }
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+
+    /// Finder comes to the front, then the test window again; nothing is typed in Finder.
+    private func visitFinder() throws {
+        let finder = DispatchQueue.main.sync {
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+        }
+        guard let finder else { throw Aborted(reason: "Finder не запущен") }
+        func finderIsActive() -> Bool {
+            DispatchQueue.main.sync { NSWorkspace.shared.frontmostApplication?.processIdentifier == finder.processIdentifier }
+        }
+        // The active app hands over the activation; the sandbox has no Accessibility for other apps.
+        DispatchQueue.main.sync {
+            if #available(macOS 14, *) {
+                NSApp.yieldActivation(to: finder)
+                _ = finder.activate(from: .current, options: [])
+            } else {
+                _ = finder.activate(options: [])
+            }
+        }
+        if (try? waitFor(seconds: 1, "") { finderIsActive() }) == nil {
+            let element = AXUIElementCreateApplication(finder.processIdentifier)
+            AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            try waitFor(seconds: 2, "Finder не стал активным") { finderIsActive() }
+        }
+        Thread.sleep(forTimeInterval: 0.1)
+        try bringToFront()
+        Thread.sleep(forTimeInterval: 0.1)
+    }
+
     // MARK: Input
 
     private func prepare(_ field: Field, layout: Language) throws {
         DispatchQueue.main.sync {
             textView.string = ""
             secureField.stringValue = ""
-            window.makeFirstResponder(field == .text ? textView : secureField)
+            otherField.stringValue = ""
+            window.makeFirstResponder(field == .text ? textView : field == .secure ? secureField : otherField)
         }
         DispatchQueue.main.sync { inputSources.select(language: layout) }
         try waitFor(seconds: 1, "раскладка \(layout.shortName) не включилась") { self.currentLanguage() == layout }
@@ -749,7 +933,13 @@ final class SelfTest: NSObject {
     }
 
     private func text(_ field: Field = .text) -> String {
-        DispatchQueue.main.sync { field == .text ? textView.string : secureField.stringValue }
+        DispatchQueue.main.sync {
+            switch field {
+            case .text: textView.string
+            case .secure: secureField.stringValue
+            case .other: otherField.stringValue
+            }
+        }
     }
 
     @discardableResult

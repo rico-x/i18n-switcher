@@ -217,6 +217,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }, selectLayout: sources.select(id:))
         guard tap.start() else { fail("event tap не создан", 3) }
         self.tap = tap
+        // As `activated` tells the tap about another app; here also about the test window's own
+        // process, so that a visit to Finder and back counts as a change.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self?.shared.update { state in
+                state.frontmostPID = app.processIdentifier
+                state.appVersion += 1
+            }
+        }
         let pid = ProcessInfo.processInfo.processIdentifier
         shared.update { state in
             state.frontmostPID = pid
