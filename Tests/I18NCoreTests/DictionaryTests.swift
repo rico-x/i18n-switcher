@@ -56,9 +56,27 @@ struct BundledDictionaryTests {
         ("ыфшвю", .russian, "said."),
         ("еру", .russian, "the"),
         ("ыыр", .russian, "ssh"),
+        // The period key from the US position stays a period unless the letter makes a known form.
+        ("ujlf.", .english, "года."),
+        ("jy.", .english, "он."),
+        ("[jrrt.", .english, "хоккею"),
+        ("cnf;", .english, "стаж"),
+        ("vbht.", .english, "мире."),
+        ("ljhjub.", .english, "дороги."),
+        ("cenm.", .english, "сутью"),
     ])
     func corrects(_ typed: String, _ language: Language, _ expected: String) {
         #expect(token(typed, language) == expected)
+    }
+
+    /// Forms in "ю" of known words that the subtitle list lacks, and words that only look like them.
+    @Test(arguments: [
+        ("хоккею", true), ("николаю", true), ("неделю", true), ("участию", true), ("площадью", true), ("сутью", true),
+        ("годаю", false), ("лучшею", false), ("этою", false), ("игратью", false), ("удалосью", false), ("денью", false),
+        ("мирею", false), ("дорогию", false), ("женщиню", false),
+    ])
+    func knowsRussianFormsInYu(_ word: String, _ known: Bool) {
+        #expect(detector.isKnownForm(word, language: .russian) == known)
     }
 
     /// Correct words that collide with a word of the other language stay as typed.
@@ -246,9 +264,25 @@ struct MidWordTests {
     }
 
     /// Keys after the switch type what the new layout has for them, also at the end of the word.
+    /// While the word is typed the keys after the switch print the new layout; on the space the
+    /// last ones are read as typed, as a correction on the boundary would read them.
     @Test mutating func keysAfterTheSwitchFollowTheNewLayout() {
+        type("ghbdtn,", on: Self.us)
+        #expect(shown == "приветб")
+        type(" ", on: Self.ru)
+        #expect(shown == "привет, ")
+    }
+
+    @Test mutating func punctuationAfterTheSwitchCanStayALetter() {
+        engine.correctsPunctuationAfterSwitch = false
         type("ghbdtn, ", on: Self.us)
         #expect(shown == "приветб ")
+    }
+
+    /// A word known with the letter keeps it: "площадью", "люблю".
+    @Test mutating func knownWordAfterTheSwitchKeepsTheLetter() {
+        type("gkjoflm. ", on: Self.us)
+        #expect(shown == "площадью ")
     }
 
     @Test mutating func offByDefault() {

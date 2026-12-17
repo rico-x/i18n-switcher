@@ -87,10 +87,10 @@ final class InputSources: NSObject {
                   let data: AnyObject = property(source, kTISPropertyUnicodeKeyLayoutData) else { continue }
             let languages: [String] = property(source, kTISPropertyInputSourceLanguages) ?? []
             let language = languages.first.flatMap(Language.init(languageCode:))
-            let table = Self.characterTable(data as! CFData)
+            let (table, dead) = Self.characterTable(data as! CFData)
             let name: String = property(source, kTISPropertyLocalizedName) ?? id
             entries.append(Entry(id: id, name: name, source: source,
-                                 layout: KeyLayout(id: id, language: language, table: table)))
+                                 layout: KeyLayout(id: id, language: language, table: table, dead: dead)))
         }
         self.entries = entries
         let layouts = entries.map(\.layout)
@@ -124,30 +124,69 @@ final class InputSources: NSObject {
         onChange?()
     }
 
-    /// 128 key codes x {plain, Shift, Caps Lock, Shift+Caps Lock} through UCKeyTranslate.
-    private static func characterTable(_ data: CFData) -> [UInt32] {
+    /// 128 key codes x {plain, Shift, Caps Lock, Shift+Caps Lock} through UCKeyTranslate, and
+    /// the dead keys: what each prints before a key it does not combine with, alone, and which
+    /// keys it combines with ("'" and "e" give "é" on U.S. International).
+    static func characterTable(_ data: CFData) -> (table: [UInt32], dead: [UInt16: DeadKey]) {
         var table = [UInt32](repeating: 0, count: KeyLayout.keyCount * KeyLayout.stateCount)
-        guard let bytes = CFDataGetBytePtr(data) else { return table }
+        var dead: [UInt16: DeadKey] = [:]
+        guard let bytes = CFDataGetBytePtr(data) else { return (table, dead) }
         let keyboardType = UInt32(LMGetKbdType())
-        var chars = [UniChar](repeating: 0, count: 4)
         bytes.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { layout in
-            for key in 0..<KeyLayout.keyCount {
-                for state in 0..<KeyLayout.stateCount {
-                    // UCKeyTranslate takes (EventModifiers >> 8): shiftKey -> 2, alphaLock -> 4.
-                    let modifiers: UInt32 = (state & 1 != 0 ? 2 : 0) | (state & 2 != 0 ? 4 : 0)
-                    var deadKeyState: UInt32 = 0
-                    var length = 0
-                    let status = UCKeyTranslate(layout, UInt16(key), UInt16(kUCKeyActionDown), modifiers,
-                                                keyboardType, OptionBits(0), &deadKeyState, chars.count,
-                                                &length, &chars)
-                    guard status == noErr, deadKeyState == 0, length == 1,
-                          chars[0] >= 0x20, chars[0] != 0x7F, !(0xD800...0xDFFF).contains(chars[0]),
-                          !(0xF700...0xF8FF).contains(chars[0]) else { continue }
-                    table[key * KeyLayout.stateCount + state] = UInt32(chars[0])
+            var chars = [UniChar](repeating: 0, count: 4)
+            /// The UTF-16 units the key prints after `state`, which it updates.
+            func translate(_ index: Int, _ state: inout UInt32) -> ArraySlice<UniChar>? {
+                let key = index / KeyLayout.stateCount, modifierState = index % KeyLayout.stateCount
+                // UCKeyTranslate takes (EventModifiers >> 8): shiftKey -> 2, alphaLock -> 4.
+                let modifiers: UInt32 = (modifierState & 1 != 0 ? 2 : 0) | (modifierState & 2 != 0 ? 4 : 0)
+                var length = 0
+                let status = UCKeyTranslate(layout, UInt16(key), UInt16(kUCKeyActionDown), modifiers,
+                                            keyboardType, OptionBits(0), &state, chars.count, &length, &chars)
+                return status == noErr ? chars[0..<length] : nil
+            }
+            func printable(_ unit: UniChar) -> Bool {
+                unit >= 0x20 && unit != 0x7F && !(0xD800...0xDFFF).contains(unit) && !(0xF700...0xF8FF).contains(unit)
+            }
+            var deadStates: [Int: UInt32] = [:]
+            for index in 0..<table.count {
+                var state: UInt32 = 0
+                guard let units = translate(index, &state) else { continue }
+                if state != 0 {
+                    deadStates[index] = state
+                } else if units.count == 1, printable(units.first!) {
+                    table[index] = UInt32(units.first!)
                 }
             }
+            for (index, deadState) in deadStates {
+                var state = deadState
+                guard let alone = translate(Int(MacKey.space) * KeyLayout.stateCount, &state).map(Array.init),
+                      alone.count == 1, printable(alone[0]) else { continue }
+                var outputs: [(Int, [UniChar])] = []
+                var prefixes: [UniChar: Int] = [:]
+                for next in 0..<table.count where table[next] != 0 || deadStates[next] != nil {
+                    var state = deadState
+                    let units = translate(next, &state).map(Array.init) ?? []
+                    outputs.append((next, units))
+                    if units.count == 2, UInt32(units[1]) == table[next], printable(units[0]) { prefixes[units[0], default: 0] += 1 }
+                }
+                guard let prefix = prefixes.max(by: { $0.value < $1.value })?.key else { continue }
+                var combining: Set<UInt16> = []
+                for (next, units) in outputs where !(units.count == 2 && units[0] == prefix && UInt32(units[1]) == table[next]) {
+                    combining.insert(UInt16(next))
+                }
+                dead[UInt16(index)] = DeadKey(prefix: UInt32(prefix), alone: UInt32(alone[0]), combining: combining)
+            }
         }
-        return table
+        return (table, dead)
+    }
+
+    /// The layout of an installed input source, enabled or not: for tests.
+    static func layout(id: String, language: Language) -> KeyLayout? {
+        let filter = [kTISPropertyInputSourceID as String: id] as CFDictionary
+        guard let source = (TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource])?.first,
+              let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let (table, dead) = characterTable(Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue())
+        return KeyLayout(id: id, language: language, table: table, dead: dead)
     }
 
     private func property<T>(_ source: TISInputSource, _ key: CFString) -> T? {

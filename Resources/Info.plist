@@ -18,6 +18,8 @@
     <string>__VERSION__</string>
     <key>CFBundleVersion</key>
     <string>__BUILD__</string>
+    <key>I18NCommit</key>
+    <string>__COMMIT__</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>ru</string>
     <key>LSMinimumSystemVersion</key>

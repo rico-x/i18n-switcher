@@ -68,13 +68,19 @@ public struct Replacement: Sendable, Equatable {
     public var switchTo: Int?
     /// Shift+Left presses after the text: selects the converted selection again.
     public var selectBack: Int
+    /// The app holds a dead key typed last ("`" of "dc`" for "всё"): a Space first makes it print
+    /// its character, which `remove` counts. If a layout switch drops the key instead, the Space
+    /// itself takes its place.
+    public var commitDead: Bool
 
-    public init(remove: Int, text: String, boundary: Boundary?, switchTo: Int?, selectBack: Int = 0) {
+    public init(remove: Int, text: String, boundary: Boundary?, switchTo: Int?, selectBack: Int = 0,
+                commitDead: Bool = false) {
         self.remove = remove
         self.text = text
         self.boundary = boundary
         self.switchTo = switchTo
         self.selectBack = selectBack
+        self.commitDead = commitDead
     }
 }
 
@@ -90,6 +96,9 @@ public struct TypingEngine: Sendable {
     /// Correct a word in the middle, as soon as its start can only be the other language
     /// (`Detector.switchesEarly`), instead of waiting for the space.
     public var correctsMidWord = false
+    /// On the boundary after a correction in the middle, give back the punctuation the last keys
+    /// meant on the old layout: "ujlf." switched after "ujl" is "года.", not "годаю".
+    public var correctsPunctuationAfterSwitch = true
     /// Lower-cased words, as typed, that are never corrected automatically.
     public var exceptions: Set<String> = []
     public private(set) var layouts: [KeyLayout] = []
@@ -106,11 +115,19 @@ public struct TypingEngine: Sendable {
     private var symbols = false
     /// A key without a character (Tab, Escape) or an over-long token: nothing to convert until the boundary.
     private var invalid = false
+    /// The last key of the word is a dead key the app still holds: it shows nothing yet ("'" on
+    /// U.S. International, "э" on ЙЦУКЕН). The next key either follows its character or combines
+    /// with it ("é"); Space turns it into its character and is lost.
+    private var deadPending = false
     private var previous: Recent?
     /// The word before the current one, ended by exactly one space and left as typed. Survives
     /// while the next word is typed, so a one-letter word typed on the same wrong layout is
     /// converted together with it: "d Vjcrdt" -> "в Москве".
     private var earlier: Recent?
+    /// The token before the current one, ended by one space, is a command-line option typed on an
+    /// English layout ("-n", "--namespace"): an English token after it is its argument and stays,
+    /// "kubectl -n ns" is not "kubectl -n ты".
+    private var afterOption = false
     private var undo: Edit?
     private var lastInput: UInt64 = 0
     private var rejected: String?
@@ -238,8 +255,13 @@ public struct TypingEngine: Sendable {
                               shift: event.shift, apply: apply)
         }
         previous = nil
+        // The previous key is a dead key the app holds until this one.
+        let waiting = deadPending
+        deadPending = false
 
         if code == MacKey.delete {
+            // Back over the space: the option, if it was one, is being edited again.
+            if strokes.isEmpty { afterOption = false }
             if !invalid && !strokes.isEmpty {
                 strokes.removeLast()
                 if symbols { symbols = containsSymbols(strokes, layout: layout) }
@@ -254,7 +276,10 @@ public struct TypingEngine: Sendable {
         if invalid { return false }
 
         let stroke = KeyStroke(keyCode: code, shift: event.shift, capsLock: event.capsLock)
-        guard strokes.count < Detector.maximumWordLength, layouts[layout].scalar(stroke) != nil else {
+        // The app prints one character for the two keys ("'" and "e" give "é"): the text no longer
+        // follows the keys.
+        let combined = waiting && strokes.last.map { layouts[layout].combines($0, stroke) } == true
+        guard !combined, strokes.count < Detector.maximumWordLength, layouts[layout].scalar(stroke) != nil else {
             invalid = true
             strokes.removeAll(keepingCapacity: true)
             return false
@@ -263,17 +288,21 @@ public struct TypingEngine: Sendable {
         wordLayout = layout
         strokes.append(stroke)
         if correctsMidWord && !midWordClosed && autoSwitch && !symbols && !manualWord && midSwitch == nil
-            && strokes.count >= detector.midWord.minimumLength {
-            return switchMidWord(layout: layout, apply: apply)
+            && strokes.count >= detector.midWord.minimumLength,
+           switchMidWord(layout: layout, commitDead: waiting, apply: apply) {
+            // A dead key pressed now went into the replacement and never reached the app.
+            return true
         }
+        deadPending = layouts[layout].isDead(stroke)
         return false
     }
 
     /// Replaces the start of the word typed so far, with the key just pressed, by the other
     /// layout's characters and switches the layout; the rest of the word follows on it.
-    private mutating func switchMidWord(layout: Int, apply: (Replacement) -> Bool) -> Bool {
+    private mutating func switchMidWord(layout: Int, commitDead: Bool, apply: (Replacement) -> Bool) -> Bool {
         guard strokes.count <= LanguageModel.prefixLimit, let other = counterpart[layout],
-              let from = layouts[layout].language, let to = layouts[other].language else {
+              let from = layouts[layout].language, let to = layouts[other].language,
+              !(afterOption && from == .english) else {
             midWordClosed = true
             return false
         }
@@ -309,7 +338,8 @@ public struct TypingEngine: Sendable {
             remove += 2
             text = intended + " " + text
         }
-        guard apply(Replacement(remove: remove, text: text, boundary: nil, switchTo: rendered.targetLayout)) else {
+        guard apply(Replacement(remove: remove, text: text, boundary: nil, switchTo: rendered.targetLayout,
+                                commitDead: commitDead)) else {
             return false
         }
         midSwitch = MidSwitch(from: layout, leadTyped: lead?.0, leadIntended: lead?.1)
@@ -343,7 +373,8 @@ public struct TypingEngine: Sendable {
                 remove += 2
                 text = typed + " " + text
             }
-            guard apply(Replacement(remove: remove, text: text, boundary: nil, switchTo: mid.from)) else { return false }
+            guard apply(Replacement(remove: remove, text: text, boundary: nil, switchTo: mid.from,
+                                    commitDead: deadPending)) else { return false }
             rejected = Self.exceptionKey(original)
             let typed = strokes
             resetText("отмена исправления посреди слова", now: now)
@@ -364,8 +395,10 @@ public struct TypingEngine: Sendable {
         }
 
         let recent: Recent?
+        var commitDead = false
         if !strokes.isEmpty && !invalid, let wordLayout {
             recent = Recent(strokes: strokes, layout: wordLayout, suffix: "", symbols: symbols)
+            commitDead = deadPending
         } else {
             recent = previous
         }
@@ -376,7 +409,8 @@ public struct TypingEngine: Sendable {
                                               target: rendered.target, to: rendered.to)
         guard converted != source else { return false }
         let replacement = Replacement(remove: recent.strokes.count + recent.suffix.count,
-                                      text: converted + recent.suffix, boundary: nil, switchTo: rendered.targetLayout)
+                                      text: converted + recent.suffix, boundary: nil, switchTo: rendered.targetLayout,
+                                      commitDead: commitDead)
         guard apply(replacement) else { return false }
         resetText("исправлено ⇧⇧", now: now)
         keep(Recent(strokes: recent.strokes, layout: rendered.targetLayout, suffix: recent.suffix,
@@ -403,6 +437,21 @@ public struct TypingEngine: Sendable {
 
     private mutating func finishWord(_ boundary: Boundary, layout: Int, shift: Bool,
                                      apply: (Replacement) -> Bool) -> Bool {
+        let waiting = deadPending
+        deadPending = false
+        let replaced = finishWord(boundary, layout: layout, shift: shift, commitDead: waiting, apply: apply)
+        if waiting && boundary == .space && !replaced {
+            // The Space went to the dead key ("'" without a space): what follows is no new word.
+            previous = nil
+            earlier = nil
+            afterOption = false
+            undo = nil
+        }
+        return replaced
+    }
+
+    private mutating func finishWord(_ boundary: Boundary, layout: Int, shift: Bool, commitDead: Bool,
+                                     apply: (Replacement) -> Bool) -> Bool {
         // Shift held on the boundary key skips the word.
         let eligible = !invalid && !strokes.isEmpty && !shift
         if !strokes.isEmpty {
@@ -411,6 +460,8 @@ public struct TypingEngine: Sendable {
         }
         let suffix = boundary == .space ? " " : ""
         let recent = eligible ? Recent(strokes: strokes, layout: wordLayout ?? layout, suffix: suffix, symbols: symbols) : nil
+        let argument = afterOption
+        afterOption = boundary == .space && recent.map(isOption) == true
         previous = boundary == .space ? recent : nil
         let lead = earlier
         earlier = boundary == .space && recent?.symbols == false ? recent : nil
@@ -442,7 +493,8 @@ public struct TypingEngine: Sendable {
                     remove += 2
                     text = typed + " " + text
                 }
-                guard apply(Replacement(remove: remove, text: text, boundary: boundary, switchTo: mid.from)) else { return false }
+                guard apply(Replacement(remove: remove, text: text, boundary: boundary, switchTo: mid.from,
+                                        commitDead: commitDead)) else { return false }
                 lastOutcome = "возвращено на границе слова: адрес, имя файла или идентификатор"
                 previous = boundary == .space
                     ? Recent(strokes: recent.strokes, layout: mid.from, suffix: suffix,
@@ -450,8 +502,33 @@ public struct TypingEngine: Sendable {
                 earlier = nil
                 return true
             }
+            // The last keys printed letters of the new layout, but read as typed they are the
+            // punctuation of the old one, as a correction on the boundary would read them: "ujlf."
+            // switched after "ujl" shows "годаю" and becomes "года.".
+            var shownText = String(scalars: shown)
+            if correctsPunctuationAfterSwitch, let fix = punctuationAfterSwitch(original: original, shown: shown,
+                                                                              from: mid.from, to: recent.layout) {
+                guard apply(Replacement(remove: fix.remove, text: fix.text, boundary: boundary, switchTo: nil,
+                                        commitDead: commitDead)) else { return false }
+                lastOutcome = "исправлено посреди слова, знак на конце возвращён"
+                shownText = String(shownText.unicodeScalars.dropLast(fix.remove)) + fix.text
+                previous = nil
+                earlier = nil
+                if boundary == .space {
+                    var before = word, after = shownText
+                    if let typed = mid.leadTyped, let intended = mid.leadIntended {
+                        before = typed + " " + before
+                        after = intended + " " + after
+                    }
+                    if Self.canUndo(after) {
+                        undo = Edit(before: before, after: after, word: word, strokes: recent.strokes,
+                                    layout: mid.from, suffix: suffix, automatic: true)
+                    }
+                }
+                return true
+            }
             if boundary == .space {
-                var before = word, after = String(scalars: shown)
+                var before = word, after = shownText
                 if let typed = mid.leadTyped, let intended = mid.leadIntended {
                     before = typed + " " + before
                     after = intended + " " + after
@@ -471,6 +548,10 @@ public struct TypingEngine: Sendable {
         guard !recent.symbols else { lastOutcome = "оставлено: со знаками, только ⇧⇧"; return false }
         guard let rendered = render(recent) else { lastOutcome = "оставлено: нет пары в другой раскладке"; return false }
         guard !isException(rendered.source) else { lastOutcome = "оставлено: слово-исключение"; return false }
+        guard !(argument && rendered.from == .english) else {
+            lastOutcome = "оставлено: аргумент после ключа командной строки"
+            return false
+        }
         guard let corrected = detector.correctToken(source: rendered.source, from: rendered.from,
                                                     target: rendered.target, to: rendered.to) else {
             lastOutcome = "оставлено: словарь и модель за набранное"
@@ -484,7 +565,8 @@ public struct TypingEngine: Sendable {
             after = intended + " " + corrected
             remove += 2
         }
-        let replacement = Replacement(remove: remove, text: after, boundary: boundary, switchTo: rendered.targetLayout)
+        let replacement = Replacement(remove: remove, text: after, boundary: boundary, switchTo: rendered.targetLayout,
+                                      commitDead: commitDead)
         guard apply(replacement) else { lastOutcome = "не исправлено: замена отклонена"; return false }
         lastOutcome = "исправлено"
         previous = nil
@@ -494,6 +576,29 @@ public struct TypingEngine: Sendable {
                         layout: recent.layout, suffix: suffix, automatic: true)
         }
         return true
+    }
+
+    /// Trailing letters of a word switched in the middle that the boundary correction reads as the
+    /// punctuation of the layout it was typed on: what to remove and what to type instead.
+    private func punctuationAfterSwitch(original: [Unicode.Scalar], shown: [Unicode.Scalar],
+                                        from: Int, to: Int) -> (remove: Int, text: String)? {
+        guard let fromLanguage = layouts[from].language, let toLanguage = layouts[to].language,
+              original.count == shown.count else { return nil }
+        // Keys that are punctuation where they were typed and letters where they landed: ". , ;"
+        // on US are "ю б ж" on ЙЦУКЕН.
+        var keys = 0
+        while keys < original.count, Punctuation.isSentence(original[original.count - 1 - keys]),
+              toLanguage.isLetter(shown[shown.count - 1 - keys]) {
+            keys += 1
+        }
+        guard keys > 0, let read = detector.correctToken(source: original, from: fromLanguage, target: shown, to: toLanguage)
+        else { return nil }
+        let reading = Array(read.unicodeScalars)
+        guard reading.count == shown.count, reading != shown,
+              reading[..<(shown.count - keys)] == shown[..<(shown.count - keys)] else { return nil }
+        var start = shown.count - keys
+        while start < shown.count && reading[start] == shown[start] { start += 1 }
+        return (shown.count - start, String(scalars: reading[start...]))
     }
 
     /// A one-letter word right before the corrected one, typed on the same layout, that is a word
@@ -508,6 +613,17 @@ public struct TypingEngine: Sendable {
         guard !detector.model(letter.from).lexicon.contains(typedText.lowercased()),
               detector.model(letter.to).lexicon.contains(intendedText.lowercased()) else { return nil }
         return (typedText, intendedText)
+    }
+
+    /// A command-line option typed on an English layout: one or two hyphens, then a letter
+    /// ("-n", "-A", "--all-namespaces"). A lone "-" or "-5" is not one.
+    private func isOption(_ token: Recent) -> Bool {
+        guard layouts[token.layout].language == .english, let scalars = layouts[token.layout].scalars(token.strokes) else {
+            return false
+        }
+        var index = 0
+        while index < min(2, scalars.count) && scalars[index] == "-" { index += 1 }
+        return index > 0 && index < scalars.count && Language.english.isLetter(scalars[index])
     }
 
     /// The typed word, without trailing punctuation, is on the exception list.
@@ -573,8 +689,10 @@ public struct TypingEngine: Sendable {
         wordLayout = nil
         symbols = false
         invalid = false
+        deadPending = false
         previous = nil
         earlier = nil
+        afterOption = false
         undo = nil
     }
 

@@ -11,16 +11,18 @@ struct TypingEngineTests {
     }
 
     struct Harness {
-        var engine = TypingEngine(detector: .builtin)
+        var engine: TypingEngine
         let recorder = Recorder()
         var clock: UInt64 = 1_000_000_000
         var layout = TypingEngineTests.us
 
-        init() {
-            engine.setLayouts([.fixtureUS, .fixtureRussianPC])
+        init(english: KeyLayout = .fixtureUS, detector: Detector = .builtin) {
+            engine = TypingEngine(detector: detector)
+            engine.setLayouts([english, .fixtureRussianPC])
         }
 
-        /// Types `text` in the current layout; returns which keys were swallowed.
+        /// Types `text` in the current layout; returns which keys were swallowed. Dead keys are
+        /// typed by the character they print alone: "'" is the key of "э" on U.S. International.
         @discardableResult
         mutating func type(_ text: String, shiftOnBoundary: Bool = false) -> [Bool] {
             let keyLayout = engine.layouts[layout]
@@ -30,7 +32,7 @@ struct TypingEngineTests {
                 if scalar == "\n" {
                     stroke = KeyStroke(keyCode: MacKey.returnKey, shift: false)
                 } else {
-                    stroke = keyLayout.stroke(for: scalar)!
+                    stroke = (keyLayout.stroke(for: scalar) ?? keyLayout.deadStroke(for: scalar))!
                 }
                 let isBoundary = stroke.keyCode == MacKey.space || stroke.keyCode == MacKey.returnKey
                 swallowed.append(press(stroke.keyCode, shift: stroke.shift || (isBoundary && shiftOnBoundary)))
@@ -69,6 +71,70 @@ struct TypingEngineTests {
         #expect(swallowed.last == true)
         #expect(h.recorder.applied == [Replacement(remove: 6, text: "привет", boundary: .space, switchTo: Self.ru)])
         #expect(h.layout == Self.ru)
+    }
+
+    // MARK: Dead keys (U.S. International: "'" and "`" are the keys of "э" and "ё")
+
+    /// A dead key before a key it does not combine with prints its character: "'nfg" is "этап".
+    @Test(arguments: [("'nfg ", 4, "этап"), ("\"nfg ", 4, "Этап"), ("'nj ", 3, "это")])
+    func deadKeyBeforeALetterIsALetter(_ typed: String, _ remove: Int, _ text: String) {
+        var h = Harness(english: .fixtureUSInternational)
+        h.type(typed)
+        #expect(h.recorder.applied == [Replacement(remove: remove, text: text, boundary: .space, switchTo: Self.ru)])
+    }
+
+    /// A dead key last in the word takes the Space and prints its character instead: the
+    /// replacement first makes it print, then removes it with the word.
+    @Test func deadKeyBeforeTheSpaceIsCommittedFirst() {
+        var h = Harness(english: .fixtureUSInternational)
+        let swallowed = h.type("dc` ")
+        #expect(swallowed.last == true)
+        #expect(h.recorder.applied == [Replacement(remove: 3, text: "всё", boundary: .space, switchTo: Self.ru, commitDead: true)])
+    }
+
+    /// Left as typed, the Space went to the dead key: no word before it for double Shift.
+    @Test func spaceTakenByADeadKeyEndsNothing() {
+        var h = Harness(english: .fixtureUSInternational)
+        h.type("xyz` ")
+        #expect(h.recorder.applied.isEmpty)
+        let fixed = h.doubleShift()
+        #expect(!fixed)
+    }
+
+    /// "'" and "e" give "é": one character for two keys, so the word is not corrected.
+    @Test func combiningDeadKeyDropsTheWord() {
+        var h = Harness(english: .fixtureUSInternational)
+        h.type("'aatrn ")
+        #expect(h.recorder.applied.isEmpty)
+        h.type("ghbdtn ")
+        #expect(h.recorder.applied.count == 1)
+    }
+
+    /// Backspace takes a dead key back before it printed anything.
+    @Test func backspaceDropsAWaitingDeadKey() {
+        var h = Harness(english: .fixtureUSInternational)
+        h.type("'")
+        h.press(MacKey.delete)
+        h.type("ghbdtn ")
+        #expect(h.recorder.applied == [Replacement(remove: 6, text: "привет", boundary: .space, switchTo: Self.ru)])
+    }
+
+    /// Double Shift on a word ending in a waiting dead key commits it first.
+    @Test func doubleShiftCommitsAWaitingDeadKey() {
+        var h = Harness(english: .fixtureUSInternational)
+        h.type("dc`")
+        let fixed = h.doubleShift()
+        #expect(fixed)
+        #expect(h.recorder.applied == [Replacement(remove: 3, text: "всё", boundary: nil, switchTo: Self.ru, commitDead: true)])
+    }
+
+    /// Switched in the middle on the key after a waiting dead key: the dead key is committed and
+    /// removed with the start ("gj'" is three characters once the Space made "'" print).
+    @Test func midWordSwitchAfterADeadKey() throws {
+        var h = Harness(english: .fixtureUSInternational, detector: try Detector.load(directory: BundledDictionaryTests.directory))
+        h.engine.correctsMidWord = true
+        h.type("gj'n")
+        #expect(h.recorder.applied == [Replacement(remove: 3, text: "поэт", boundary: nil, switchTo: Self.ru, commitDead: true)])
     }
 
     @Test func correctsOnEnter() {

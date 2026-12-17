@@ -109,6 +109,14 @@ struct TransformTests {
         #expect(Transforms.convertSelection("🙂 123", first: us, second: ru) == "🙂 123")
     }
 
+    /// U.S. International: dead keys convert by what they print, back alone ("~", not "˜").
+    @Test func convertSelectionWithDeadKeys() {
+        let us = KeyLayout.fixtureUSInternational, ru = KeyLayout.fixtureRussianPC
+        #expect(Transforms.convertSelection("'nfg \"nfg dc`", first: us, second: ru) == "этап Этап всё")
+        #expect(Transforms.convertSelection("˜krf", first: us, second: ru) == "Ёлка")
+        #expect(Transforms.convertSelection("этап Ёлка", first: us, second: ru) == "'nfg ~krf")
+    }
+
     @Test func toggleCase() {
         #expect(Transforms.toggleCase("Hello, Привет 123!") == "hELLO, пРИВЕТ 123!")
     }

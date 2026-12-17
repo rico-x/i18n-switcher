@@ -24,12 +24,15 @@ struct Injector {
         self.send = send
     }
 
-    /// Backspace x `remove`, the text, the boundary key, then Shift+Left x `selectBack`.
+    /// Space if a dead key waits (`commitDead`), Backspace x `remove`, the text, the boundary key,
+    /// then Shift+Left x `selectBack`.
     /// With `keyLayout` the text becomes the key presses that type it in that layout (as a real
     /// keyboard would); characters it lacks stay Unicode. Two events per step.
     static func plan(_ replacement: Replacement, keyLayout: KeyLayout? = nil) -> [Step] {
         var steps: [Step] = []
         steps.reserveCapacity(replacement.remove + replacement.text.utf16.count / chunk + replacement.selectBack + 4)
+        // A dead key the app holds becomes its character, so the Backspaces below find it.
+        if replacement.commitDead { steps.append(.key(MacKey.space, 0)) }
         for _ in 0..<replacement.remove { steps.append(.key(MacKey.delete, 0)) }
         if let keyLayout {
             var pending = ""

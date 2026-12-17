@@ -42,6 +42,8 @@ var linesFile = "data/lines.json"
 var linesOnly = false
 var keyStart = 0
 var letterMargin: Double?
+var letterUnknown = false
+var yuForms = true
 var onlyFiles: [String] = []
 var jsonFile: String?
 var arguments = CommandLine.arguments.dropFirst().makeIterator()
@@ -64,6 +66,8 @@ while let argument = arguments.next() {
         linesFile = arguments.next() ?? linesFile
     case "--start": keyStart = arguments.next() == "ru" ? 1 : 0
     case "--letter-margin": letterMargin = Double(arguments.next() ?? "")
+    case "--letter-unknown": letterUnknown = true
+    case "--no-yu-forms": yuForms = false
     case "--only": onlyFiles.append(arguments.next() ?? "")
     case "--json": jsonFile = arguments.next()
     default:
@@ -85,6 +89,8 @@ if useBuiltin {
 }
 
 if let letterMargin { detector.tuning.letterReadingMargin = letterMargin }
+if letterUnknown { detector.tuning.letterReadingNeedsLexicon = false }
+if !yuForms { detector.tuning.derivesFormsInYu = false }
 
 if !translits.isEmpty {
     for text in translits {

@@ -23,6 +23,15 @@ public struct LanguageModel: Sendable {
         self.init(language: language, lexicon: Lexicon(list), prefixes: Self.prefixes(of: list), ngram: NgramModel(words: list))
     }
 
+    /// Lexicon and prefixes from `wordList`, the character model from `modelWords`: a longer
+    /// word list adds known words without moving the scores the thresholds were tuned on.
+    public init<S: Sequence, T: Sequence>(language: Language, wordList: S, modelWords: T)
+        where S.Element == String, T.Element == String {
+        let list = Set(wordList)
+        self.init(language: language, lexicon: Lexicon(list), prefixes: Self.prefixes(of: list),
+                  ngram: NgramModel(words: Set(modelWords)))
+    }
+
     init(language: Language, lexicon: Lexicon, prefixes: Lexicon, ngram: NgramModel) {
         self.language = language
         self.lexicon = lexicon
@@ -68,6 +77,10 @@ public struct Detector: Sendable {
         /// "gkjoflm." is "площадью" (−2.69 vs −2.75 for "площадь"), "ghbdtn," is "привет,"
         /// ("приветб" −3.07 vs −1.75).
         public var letterReadingMargin = 0.5
+        /// The letter reading competes only when it is a known word.
+        public var letterReadingNeedsLexicon = true
+        /// Forms in "ю" of known words count as known (`isKnownForm`).
+        public var derivesFormsInYu = true
 
         public init() {}
     }
@@ -166,8 +179,11 @@ public struct Detector: Sendable {
         // Punctuation typed on the source layout that is a letter on the target one: "ghbdtn," is
         // "привет," rather than "приветб", but "cnf;" is "стаж", not "ста;". Prefer the split that
         // gives a known word unless the letter reading scores about as well.
-        let letterReading = targetStemEnd > stemEnd && Self.isLexicalWord(target[..<targetStemEnd], language: to)
+        var letterReading = targetStemEnd > stemEnd && Self.isLexicalWord(target[..<targetStemEnd], language: to)
             ? String(scalars: target[..<targetStemEnd]).lowercased() : nil
+        // Only a known letter reading competes with a known word: "ujlf." is "года.", not "годаю".
+        let letterKnown = letterReading.map { isKnownForm($0, language: to) } ?? false
+        if tuning.letterReadingNeedsLexicon && !letterKnown { letterReading = nil }
         for wordEnd in stemEnd...count {
             guard let candidate = correctWord(source: source[..<wordEnd], from: from,
                                               target: target[..<wordEnd], to: to) else { continue }
@@ -183,7 +199,43 @@ public struct Detector: Sendable {
                 fallback = replacement
             }
         }
+        // No known word without the last keys, but with them a form of a known one: "[jrrt." is
+        // "хоккею", not "хокке.".
+        if tuning.letterReadingNeedsLexicon && letterKnown && targetStemEnd == count { return String(scalars: target) }
         return fallback
+    }
+
+    /// A word of the lexicon, or for Russian a form ending in "ю" of a word whose other forms are
+    /// known too, which the subtitle list often lacks: the dative of a noun in "-й" or "-ь"
+    /// ("хоккею": хоккей, хоккея; "Игорю": Игорь, Игоря), the accusative or dative of one in "-я"
+    /// or "-ие" ("неделю": неделя, недели; "участию": участие, участия), and the instrumental of
+    /// a feminine noun in "-ь" ("площадью", "сутью"), told from an infinitive by "-ость" or by its
+    /// form in "-и" ("сути"; "играти" is none) and from a masculine noun by its lack of forms in
+    /// "-я" and "-ем" ("дня", "гостем"). Two forms, not one: the long tail of the list holds names
+    /// and typos ("мирей", "дорогие" is no noun) that would make "мирею" and "дорогию" words.
+    func isKnownForm(_ word: String, language: Language) -> Bool {
+        let lexicon = model(language).lexicon
+        if lexicon.contains(word) { return true }
+        guard tuning.derivesFormsInYu, language == .russian, word.hasSuffix("ю"), word.count >= 4 else { return false }
+        let stem = word.dropLast()
+        if stem.hasSuffix("ь") {
+            let base = stem.dropLast()
+            var fleeting = base
+            if fleeting.count >= 3, "ео".contains(fleeting[fleeting.index(fleeting.endIndex, offsetBy: -2)]) {
+                fleeting.remove(at: fleeting.index(fleeting.endIndex, offsetBy: -2))
+            }
+            let masculine = lexicon.contains(base + "я") || lexicon.contains(base + "ем") || lexicon.contains(base + "ём")
+                || lexicon.contains(fleeting + "я")
+            return !masculine && lexicon.contains(String(stem))
+                && (stem.hasSuffix("ость") || lexicon.contains(base + "и"))
+        }
+        let genitive = lexicon.contains(stem + "я")
+        if lexicon.contains(stem + "ь") && genitive { return true }
+        if genitive && lexicon.contains(stem + "и") { return true }
+        if stem.hasSuffix("и") && lexicon.contains(stem + "е") && genitive { return true }
+        // Not the old form of an adjective or a pronoun: "лучшею" (лучшего), "этою" (этого).
+        let base = stem.dropLast()
+        return lexicon.contains(stem + "й") && genitive && !lexicon.contains(base + "ого") && !lexicon.contains(base + "его")
     }
 
     public enum MidWordDecision: Sendable, Equatable {

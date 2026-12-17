@@ -171,12 +171,15 @@ final class StatusController: NSObject {
         menu.addItem(.separator())
         menu.addItem(debugItem)
         menu.addItem(.separator())
+        let versionItem = NSMenuItem(title: "Версия \(AppVersion.summary)", action: nil, keyEquivalent: "")
+        versionItem.isEnabled = false
+        menu.addItem(versionItem)
         menu.addItem(NSMenuItem(title: "Выход", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
 
         item.button?.target = self
         item.button?.action = #selector(clicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        item.button?.toolTip = "i18n-switcher\(Settings.sandboxed ? " (песочница)" : "") · ⌥-щелчок — пауза"
+        item.button?.toolTip = "i18n-switcher \(AppVersion.version)\(Settings.sandboxed ? " (песочница)" : "") · ⌥-щелчок — пауза"
     }
 
     func update(_ model: Model) {

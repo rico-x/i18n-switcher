@@ -22,6 +22,24 @@ public struct KeyStroke: Sendable, Hashable {
     public var shift: Bool { state & Self.shiftBit != 0 }
 }
 
+/// A dead key: it prints nothing until the next key. On U.S. International, "'" then "n" gives
+/// "'n", "'" then "e" gives "é" and "'" then Space gives "'" without the space.
+public struct DeadKey: Sendable, Equatable {
+    /// What it prints before a key it does not combine with: "'" for "'", "˜" for "~".
+    public var prefix: UInt32
+    /// What it prints with Space: "'" for "'", "~" for "~".
+    public var alone: UInt32
+    /// Keys and modifiers (`keyCode * stateCount + state`) after which the app shows something
+    /// other than `prefix` and the key's own character: "é", "ñ", or another dead key.
+    public var combining: Set<UInt16>
+
+    public init(prefix: UInt32, alone: UInt32, combining: Set<UInt16>) {
+        self.prefix = prefix
+        self.alone = alone
+        self.combining = combining
+    }
+}
+
 /// Character table of a keyboard layout: 128 key codes x 4 modifier states.
 /// The app fills it from UCKeyTranslate; tests use the fixtures below.
 public struct KeyLayout: Sendable {
@@ -32,13 +50,26 @@ public struct KeyLayout: Sendable {
     public let language: Language?
     @usableFromInline let table: [UInt32]
     private let reverse: [UInt32: UInt16]
+    /// Dead keys by `keyCode * stateCount + state`. Their entries in `table` stay 0: typed by
+    /// key code, they would combine with what follows.
+    @usableFromInline let dead: [UInt16: DeadKey]
+    private let deadReverse: [UInt32: UInt16]
 
     /// - Parameter table: `keyCount * stateCount` scalar values, 0 where the key gives no single character.
-    public init(id: String, language: Language?, table: [UInt32]) {
+    /// - Parameter dead: dead keys by `keyCode * stateCount + state`.
+    public init(id: String, language: Language?, table: [UInt32], dead: [UInt16: DeadKey] = [:]) {
         precondition(table.count == Self.keyCount * Self.stateCount, "Invalid layout table size")
         self.id = id
         self.language = language
         self.table = table
+        self.dead = dead
+        var deadReverse: [UInt32: UInt16] = [:]
+        for index in dead.keys.sorted(by: { ($0 % UInt16(Self.stateCount), $0) < ($1 % UInt16(Self.stateCount), $1) }) {
+            let key = dead[index]!
+            if deadReverse[key.alone] == nil { deadReverse[key.alone] = index }
+            if deadReverse[key.prefix] == nil { deadReverse[key.prefix] = index }
+        }
+        self.deadReverse = deadReverse
         var reverse: [UInt32: UInt16] = [:]
         // Prefer the plainest state for each character.
         for state in 0..<Self.stateCount {
@@ -59,15 +90,48 @@ public struct KeyLayout: Sendable {
         return table[key &* Self.stateCount &+ Int(stroke.state)]
     }
 
+    /// What the key prints in a word; for a dead key, what it prints before a key it does not
+    /// combine with ("'" in "'nfg", the keys of "этап").
     @inlinable @inline(__always)
     public func scalar(_ stroke: KeyStroke) -> Unicode.Scalar? {
         let value = scalarValue(stroke)
-        return value == 0 ? nil : Unicode.Scalar(value)
+        if value != 0 { return Unicode.Scalar(value) }
+        return dead.isEmpty ? nil : deadKey(stroke).flatMap { Unicode.Scalar($0.prefix) }
     }
 
-    /// The key and modifiers that type `scalar` in this layout.
+    /// What the key prints on its own; for a dead key, with Space ("~", not "˜").
+    public func standaloneScalar(_ stroke: KeyStroke) -> Unicode.Scalar? {
+        let value = scalarValue(stroke)
+        if value != 0 { return Unicode.Scalar(value) }
+        return deadKey(stroke).flatMap { Unicode.Scalar($0.alone) }
+    }
+
+    @inlinable
+    public func deadKey(_ stroke: KeyStroke) -> DeadKey? {
+        guard !dead.isEmpty, stroke.keyCode < Self.keyCount else { return nil }
+        return dead[stroke.keyCode &* UInt16(Self.stateCount) &+ UInt16(stroke.state)]
+    }
+
+    @inlinable
+    public func isDead(_ stroke: KeyStroke) -> Bool { deadKey(stroke) != nil }
+
+    /// After the dead key `first`, the key `next` makes the app print something other than the
+    /// two characters of `scalar`: "é" for "'" and "e", or nothing new for another dead key.
+    public func combines(_ first: KeyStroke, _ next: KeyStroke) -> Bool {
+        guard let key = deadKey(first) else { return false }
+        return isDead(next) || key.combining.contains(next.keyCode &* UInt16(Self.stateCount) &+ UInt16(next.state))
+    }
+
+    /// The key and modifiers that type `scalar` in this layout by themselves; dead keys are not.
     public func stroke(for scalar: Unicode.Scalar) -> KeyStroke? {
         guard let index = reverse[scalar.value] else { return nil }
+        return KeyStroke(keyCode: index / UInt16(Self.stateCount), state: UInt8(index % UInt16(Self.stateCount)))
+    }
+
+    /// The dead key that prints `scalar`, alone or before another key: "'" and "~" on
+    /// U.S. International.
+    public func deadStroke(for scalar: Unicode.Scalar) -> KeyStroke? {
+        guard let index = deadReverse[scalar.value] else { return nil }
         return KeyStroke(keyCode: index / UInt16(Self.stateCount), state: UInt8(index % UInt16(Self.stateCount)))
     }
 
@@ -118,6 +182,30 @@ extension KeyLayout {
         (44, ".", ","), (45, "т", "Т"), (46, "ь", "Ь"), (47, "ю", "Ю"), (49, " ", " "), (50, "ё", "Ё"),
     ])
 
+    /// U.S. International – PC: "'", "\"", "`", "~" and "^" are dead keys, as on macOS.
+    public static let fixtureUSInternational: KeyLayout = {
+        let us = fixtureUS
+        var table = us.table
+        func index(_ key: Int, _ state: Int) -> Int { key * stateCount + state }
+        func all(_ keys: [Int]) -> Set<UInt16> {
+            Set(keys.flatMap { key in (0..<stateCount).map { UInt16(index(key, $0)) } })
+        }
+        let a = 0, c = 8, e = 14, y = 16, o = 31, u = 32, i = 34, n = 45, space = 49
+        var dead: [UInt16: DeadKey] = [:]
+        func add(_ key: Int, shifted: Bool, prefix: Unicode.Scalar, alone: Unicode.Scalar, _ combining: [Int]) {
+            for state in (shifted ? [1, 3] : [0, 2]) {
+                table[index(key, state)] = 0
+                dead[UInt16(index(key, state))] = DeadKey(prefix: prefix.value, alone: alone.value, combining: all(combining + [space]))
+            }
+        }
+        add(39, shifted: false, prefix: "'", alone: "'", [a, c, e, o, u, i])
+        add(39, shifted: true, prefix: "\"", alone: "\"", [a, e, y, o, u, i])
+        add(50, shifted: false, prefix: "`", alone: "`", [a, e, o, u, i])
+        add(50, shifted: true, prefix: "\u{02DC}", alone: "~", [a, o, n])
+        add(22, shifted: true, prefix: "\u{02C6}", alone: "^", [a, e, o, u, i])
+        return KeyLayout(id: "fixture.USInternational-PC", language: .english, table: table, dead: dead)
+    }()
+
     private static func fixture(id: String, language: Language, keys: [(Int, String, String)]) -> KeyLayout {
         var table = [UInt32](repeating: 0, count: keyCount * stateCount)
         for (key, plain, shifted) in keys {
@@ -146,7 +234,9 @@ extension KeyLayout {
         for key in 0..<UInt16(keyCount) where !skipped.contains(key) && !MacKey.isNavigation(key) && !MacKey.isModifier(key) {
             for shift in [false, true] {
                 let stroke = KeyStroke(keyCode: key, shift: shift)
-                guard let typed = source.scalar(stroke), let other = target.scalar(stroke), typed != other,
+                // A dead key waits for the next key: typed alone it leaves nothing to convert.
+                guard !source.isDead(stroke), !target.isDead(stroke),
+                      let typed = source.scalar(stroke), let other = target.scalar(stroke), typed != other,
                       !(from.isLetter(typed) && to.isLetter(other)) else { continue }
                 pairs.append((stroke, typed, other))
             }

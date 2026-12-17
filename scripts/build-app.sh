@@ -14,6 +14,11 @@ cd "$(dirname "$0")/.."
 
 VERSION=${VERSION:-$(date -u +%Y.%-m.%-d)}
 BUILD=$(date -u +%Y%m%d%H%M)
+# Commit shown in the menu; "+" marks uncommitted changes in tracked files.
+COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+if [[ "$COMMIT" != unknown ]] && ! git diff --quiet HEAD 2>/dev/null; then
+    COMMIT="$COMMIT+"
+fi
 APP=build/i18n-switcher.app
 ENTITLEMENTS=()
 if [[ "${SANDBOX:-0}" == 1 ]]; then
@@ -46,7 +51,7 @@ else
     echo "warning: no Resources/dict/*.i18nd (swift run -c release i18n-dict), using built-in word lists" >&2
 fi
 cp LICENSE "$APP/Contents/Resources/LICENSE"
-sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" Resources/Info.plist > "$APP/Contents/Info.plist"
+sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" -e "s/__COMMIT__/$COMMIT/" Resources/Info.plist > "$APP/Contents/Info.plist"
 
 LOCAL_IDENTITY="i18n-switcher Local Signing"
 if [[ -z "${SIGN_IDENTITY:-}" ]]; then
@@ -74,5 +79,5 @@ fi
 
 codesign --force --options runtime ${ENTITLEMENTS[@]+"${ENTITLEMENTS[@]}"} --sign "$SIGN_IDENTITY" "$APP"
 codesign --verify --strict "$APP"
-echo "Built $APP ($VERSION, $BUILD), signed with $SIGN_IDENTITY"
+echo "Built $APP ($VERSION, $BUILD, $COMMIT), signed with $SIGN_IDENTITY"
 codesign -d -r- "$APP" 2>&1 | grep designated

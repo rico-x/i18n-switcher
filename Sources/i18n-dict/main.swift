@@ -1,10 +1,11 @@
 // Builds Resources/dict/en.i18nd and ru.i18nd: lexicon hashes and character trigram counts.
 //
 //   swift run -c release i18n-dict [--max-rank N] [--rank2 N] [--rank3 N] [--always K] [--protect N] [--out DIR]
+//                                  [--ru-list FILE] [--ru-max-rank N] [--tail-rank N] [--tail-min-length N]
 //
 // Sources, in this order:
-//   data/raw/frequencywords/{en,ru}_50k.txt  "word count" lines by rank (hermitdave/FrequencyWords,
-//                                            OpenSubtitles 2018, CC BY-SA 4.0)
+//   data/raw/frequencywords/en_50k.txt, ru_full.txt  "word count" lines by rank
+//                                            (hermitdave/FrequencyWords, OpenSubtitles 2018, CC BY-SA 4.0)
 //   BuiltinWords (curated core) and data/extra/{en,ru}.txt   always included
 //   data/extra/{en,ru}-exclude.txt                           always removed
 //
@@ -17,7 +18,12 @@
 //     there: "lf" (да), "vs" (мы), "ns" (ты), "фе" (at). A false correction of a correctly typed
 //     word costs more than a missed one, so common words stay ("рук" for "her", "руку" for "here"):
 //     dropped if the other word is --always times more frequent, or, for words below rank
-//     --protect, 10/20/40 times (--ratio2/--ratio3/--ratio4) for 2, 3 and 4+ letters.
+//     --protect, 10/20/40 times (--ratio2/--ratio3/--ratio4) for 2, 3 and 4+ letters;
+//   - Russian goes down to --ru-max-rank (200 000): past 50 000 the list holds the case forms the
+//     shorter one lacks ("хоккею", "площадью"); past --tail-rank (100 000) only words of
+//     --tail-min-length (5) letters or more, the shorter ones there are fragments and typos
+//     ("луче", "сике") that collide with commands typed in English;
+//   - the character model learns from the words down to --max-rank (50 000) only.
 import Foundation
 import I18NCore
 
@@ -30,6 +36,10 @@ var ratios = [2: 10.0, 3: 20.0, 4: 40.0]
 var outDirectory = "Resources/dict"
 var rawDirectory = "data/raw/frequencywords"
 var extraDirectory = "data/extra"
+var russianList = "ru_full.txt"
+var russianMaxRank: Int? = 200_000
+var tailMinimumLength = 5
+var tailRank = 100_000
 var arguments = CommandLine.arguments.dropFirst().makeIterator()
 while let argument = arguments.next() {
     let value = arguments.next() ?? ""
@@ -45,6 +55,10 @@ while let argument = arguments.next() {
     case "--out": outDirectory = value
     case "--raw": rawDirectory = value
     case "--extra": extraDirectory = value
+    case "--ru-list": russianList = value
+    case "--ru-max-rank": russianMaxRank = Int(value)
+    case "--tail-min-length": tailMinimumLength = Int(value) ?? tailMinimumLength
+    case "--tail-rank": tailRank = Int(value) ?? tailRank
     default:
         FileHandle.standardError.write(Data("unknown option \(argument)\n".utf8))
         exit(2)
@@ -67,7 +81,7 @@ func words(_ path: String) -> [String] {
 }
 
 @MainActor func frequencyList(_ language: Language) -> [Entry] {
-    let path = "\(rawDirectory)/\(language == .english ? "en" : "ru")_50k.txt"
+    let path = "\(rawDirectory)/\(language == .english ? "en_50k.txt" : russianList)"
     guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
         FileHandle.standardError.write(Data("missing \(path)\n".utf8))
         exit(1)
@@ -120,13 +134,18 @@ for language in [Language.english, .russian] {
     let other = frequencyOf[language.opposite]!
 
     var lexicon = core.union(extra)
+    // The character model learns from the words down to --max-rank only: the thresholds of
+    // Detector.Tuning are tuned on it, and a longer list would make odd strings score higher.
+    var modelWords = lexicon
     var dropped: [(String, String, Double)] = []
     var shortSkipped = 0
-    for entry in lists[language]! where entry.rank <= maxRank {
+    let rankLimit = language == .russian ? russianMaxRank ?? maxRank : maxRank
+    for entry in lists[language]! where entry.rank <= rankLimit {
         let word = entry.word
         let length = word.unicodeScalars.count
         guard length >= 2, isWord(word, language) else { continue }
-        if (length == 2 && entry.rank > rank2) || (length == 3 && entry.rank > rank3) {
+        if (length == 2 && entry.rank > rank2) || (length == 3 && entry.rank > rank3)
+            || (entry.rank > tailRank && length < tailMinimumLength) {
             shortSkipped += 1
             continue
         }
@@ -139,14 +158,17 @@ for language in [Language.english, .russian] {
             }
         }
         lexicon.insert(word)
+        if entry.rank <= maxRank { modelWords.insert(word) }
     }
     // People type "е" for "ё" more often than not.
     if language == .russian {
         for word in lexicon where word.contains("ё") { lexicon.insert(word.replacingOccurrences(of: "ё", with: "е")) }
+        for word in modelWords where word.contains("ё") { modelWords.insert(word.replacingOccurrences(of: "ё", with: "е")) }
     }
     lexicon.subtract(excluded)
+    modelWords.subtract(excluded)
 
-    let model = LanguageModel(language: language, wordList: lexicon)
+    let model = LanguageModel(language: language, wordList: lexicon, modelWords: modelWords)
     let data = DictionaryFile.encode(model)
     let path = "\(outDirectory)/\(code).i18nd"
     try data.write(to: URL(fileURLWithPath: path))

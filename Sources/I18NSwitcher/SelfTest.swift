@@ -274,6 +274,7 @@ final class SelfTest: NSObject {
         try clipboardScenarios()
         try keycodeScenarios()
         try midWordScenarios()
+        try deadKeyScenarios()
         try focusScenarios()
         setMode(.manualOnly)
         try check("Без автоисправления: слово не трогается", from: .english, expected: "ghbdtn ", layout: .english) {
@@ -660,6 +661,66 @@ final class SelfTest: NSObject {
         if !ok { lines.append(contentsOf: trace.map { "       " + $0 }) }
     }
 
+    // MARK: Dead keys
+
+    /// U.S. International and the like: "'", "\"" and "`" are dead keys there and "э", "Э", "ё"
+    /// on ЙЦУКЕН. Skipped when the English layout has none.
+    private func deadKeyScenarios() throws {
+        guard let english = inputSources.entries.first(where: { $0.layout.language == .english })?.layout,
+              english.isDead(KeyStroke(keyCode: 39, shift: false)) else {
+            lines.append("—    Мёртвые клавиши: в английской раскладке их нет, сценарии пропущены")
+            return
+        }
+        try check("Мёртвая клавиша в начале слова", from: .english, expected: "этап ", layout: .russian) {
+            try type("'nfg ")
+        }
+        try check("Мёртвая клавиша с Shift", from: .english, expected: "Этап ", layout: .russian) {
+            try type("\"nfg ")
+        }
+        try check("Мёртвая клавиша перед пробелом", from: .english, expected: "всё ", layout: .russian) {
+            try type("dc` ")
+        }
+        try checkUntouched("Мёртвая клавиша, буква с ударением не трогается", from: .english) {
+            try type("'aatrn ")
+        }
+        shared.update { $0.keycodeTyping = true }
+        try check("Коды клавиш: мёртвая клавиша перед пробелом", from: .english, expected: "всё ", layout: .russian) {
+            try type("dc` ")
+        }
+        try check("Коды клавиш: RU→EN с апострофом", from: .russian, expected: "don't ", layout: .english) {
+            try type("вщтэе ")
+        }
+        shared.update { $0.keycodeTyping = false }
+        shared.update { $0.midWord = true }
+        defer { shared.update { $0.midWord = false } }
+        try check("Посреди слова: мёртвая клавиша перед переключением", from: .english, expected: "поэт ", layout: .russian) {
+            try type("gj'n ")
+        }
+        try check("Посреди слова: запятая с английской клавиши", from: .english, expected: "привет, ", layout: .russian) {
+            try type("ghbdtn, ")
+        }
+    }
+
+    /// For input the test cannot reproduce in its field: its keys carry their own characters, so
+    /// the field does not compose a dead key with the next one ("á"). The tap must not replace
+    /// anything or switch the layout.
+    private func checkUntouched(_ name: String, from layout: Language, body: () throws -> Void) throws {
+        try prepare(.text, layout: layout)
+        _ = Self.trace.take()
+        try body()
+        Thread.sleep(forTimeInterval: 0.3)
+        let trace = Self.trace.take()
+        let applied = trace.contains { $0.contains("tap   apply") }
+        let actualLayout = currentLanguage()
+        let ok = !applied && actualLayout == layout
+        if !ok { failures += 1 }
+        var line = "\(ok ? "OK  " : "FAIL") \(name)"
+        if applied { line += ": была замена" }
+        if actualLayout != layout { line += ": раскладка \(actualLayout?.shortName ?? "?") вместо \(layout.shortName)" }
+        lines.append(line)
+        if !ok { lines.append(contentsOf: trace.map { "       " + $0 }) }
+    }
+
     // MARK: Focus
 
     /// The focus moves after a word: by a click into another field, or to another app and back.
@@ -817,7 +878,7 @@ final class SelfTest: NSObject {
         for scalar in text.unicodeScalars {
             if scalar == "\n" {
                 strokes.append(KeyStroke(keyCode: MacKey.returnKey, shift: false))
-            } else if let stroke = layout.stroke(for: scalar) {
+            } else if let stroke = layout.stroke(for: scalar) ?? layout.deadStroke(for: scalar) {
                 strokes.append(stroke)
             } else {
                 throw Aborted(reason: "в раскладке \(layout.id) нет клавиши для «\(scalar)»")

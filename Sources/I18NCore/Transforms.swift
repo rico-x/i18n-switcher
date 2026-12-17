@@ -14,7 +14,7 @@ public enum Transforms {
             if firstLanguage.isLetter(scalar) { fromFirst = true }
             else if secondLanguage.isLetter(scalar) { fromFirst = false }
             let (from, to) = fromFirst ? (first, second) : (second, first)
-            if let stroke = from.stroke(for: scalar), let converted = to.scalar(stroke) {
+            if let stroke = from.stroke(for: scalar) ?? from.deadStroke(for: scalar), let converted = to.standaloneScalar(stroke) {
                 result.append(converted)
             } else {
                 result.append(scalar)

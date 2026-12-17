@@ -115,7 +115,7 @@ final class Metrics: @unchecked Sendable {
         }
         guard let data else { return nil }
 
-        var lines = ["i18n-switcher — статистика", "", Detector.appSummary]
+        var lines = ["i18n-switcher — статистика", "Версия \(AppVersion.summary)", "", Detector.appSummary]
         let recent = Array(data.recent.prefix(min(data.events, Data.ringSize)))
         lines.append("Обработчик, обычные события: всего \(data.events), последние \(summary(recent, p99: true)), " +
                      "максимум за всё время \(format(data.maxCallback))")

@@ -17,9 +17,12 @@ fi
 
 [[ -d "$APP" ]] || SANDBOX=${SANDBOX:-0} ./scripts/build-app.sh
 
-was_running=0
-if pgrep -f "$PATTERN" >/dev/null; then
-    was_running=1
+# The copy that was running (/Applications or build) is the one started again.
+running_app=""
+if pid=$(pgrep -f "$PATTERN" | head -1) && [[ -n "$pid" ]]; then
+    running_app=$(ps -o comm= -p "$pid")
+    running_app=${running_app%/Contents/MacOS/*}
+    [[ -d "$running_app" ]] || running_app=$MAIN_APP
     pkill -f "$PATTERN"
     sleep 0.5
 fi
@@ -29,5 +32,5 @@ echo "Самопроверка идёт около двух с половино�
 open -n -W "$APP" --args --self-test || true
 
 if [[ -f "$REPORT" ]]; then cat "$REPORT"; echo; else echo "Отчёт не создан"; fi
-if [[ $was_running == 1 ]]; then sleep 1; open "$MAIN_APP"; fi
+if [[ -n "$running_app" ]]; then sleep 1; open "$running_app"; fi
 grep -q '^ИТОГ: OK' "$REPORT" 2>/dev/null
