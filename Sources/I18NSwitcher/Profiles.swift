@@ -16,6 +16,7 @@ struct AppProfile: Codable, Equatable {
     var cursor: Bool?
     var layout: String?
     var learning = Learning.general
+    var manualAddressBar = false
 }
 
 struct Profiles: Codable, Equatable {
@@ -94,6 +95,12 @@ extension AppDelegate {
         language.addItem(CommandItem("По общей настройке", checked: profile.layout == nil) { profile.layout = nil; save() })
         for (source, name) in layouts {
             language.addItem(CommandItem(name, checked: profile.layout == source) { profile.layout = source; save() })
+        }
+        if !Settings.sandboxed {
+            menu.addItem(CommandItem("Без автоматики в адресной строке", checked: profile.manualAddressBar) {
+                profile.manualAddressBar.toggle()
+                save()
+            })
         }
         let learning = menu.group("Запоминать отмены")
         for scope in AppProfile.Learning.allCases where scope != .group || profiles.assigned[id] != nil {

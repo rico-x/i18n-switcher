@@ -340,10 +340,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let keycodes = Exclusions.usesKeycodes(app)
         let boundaryOnly = Exclusions.timing(for: app) == .boundaryOnly
         shared.update { state in
-            if activated || state.appMode != mode || state.keycodeTyping != keycodes {
+            if activated || state.appMode != mode || state.keycodeTyping != keycodes || state.manualAddressBar != profile.manualAddressBar {
                 state.appVersion += 1
             }
             state.frontmostPID = app.processIdentifier
+            state.manualAddressBar = profile.manualAddressBar && !Settings.sandboxed
             state.wordExceptions = words
             state.exceptionsVersion += 1
             state.learningScope = scope

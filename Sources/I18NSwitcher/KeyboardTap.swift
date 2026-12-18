@@ -611,7 +611,8 @@ final class KeyboardTap: @unchecked Sendable {
         if acceptsTestInput {
             SelfTest.trace.add("tap   apply remove=\(replacement.remove) text=\(replacement.text.debugDescription) switchTo=\(replacement.switchTo.map(String.init) ?? "-") field=\(probe.allows(context: activeContext, pid: snapshot.frontmostPID))")
         }
-        if !manual && snapshot.strictField && !probe.allows(context: activeContext, pid: snapshot.frontmostPID) {
+        if !manual && ((snapshot.strictField && !probe.allows(context: activeContext, pid: snapshot.frontmostPID))
+            || (snapshot.manualAddressBar && !probe.outsideAddressBar(context: activeContext))) {
             metrics.update { $0.blockedByField += 1 }
             return false
         }

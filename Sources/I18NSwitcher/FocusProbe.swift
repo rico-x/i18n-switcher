@@ -13,6 +13,7 @@ final class FocusProbe: @unchecked Sendable {
         var context: UInt64 = .max
         var done = false
         var allowed = false
+        var addressBar = false
         /// Last finished check: stands in while a new one for the same app is still running.
         var lastPid: pid_t = 0
         var lastAllowed = false
@@ -48,6 +49,7 @@ final class FocusProbe: @unchecked Sendable {
             state.context = context
             state.done = false
             state.allowed = false
+            state.addressBar = false
             return true
         }
         guard needed else { return }
@@ -80,6 +82,10 @@ final class FocusProbe: @unchecked Sendable {
         }
     }
 
+    func outsideAddressBar(context: UInt64) -> Bool {
+        state.withLockUnchecked { $0.context == context && $0.done && !$0.addressBar }
+    }
+
     /// Synchronous check for the debug `--probe` flag.
     func describe(pid: pid_t) -> String {
         queue.sync {
@@ -101,6 +107,9 @@ final class FocusProbe: @unchecked Sendable {
         let subrole = string(element, kAXSubroleAttribute) ?? "-"
         if subrole == kAXSecureTextFieldSubrole { return (false, "\(app): \(role)/\(subrole)") }
 
+        if let context, ["AXURLField", "AXAddressField", "AXURLTextField"].contains(subrole) || role == "AXURLField" {
+            state.withLockUnchecked { if $0.context == context { $0.addressBar = true } }
+        }
         let valueSettable = settable(element, kAXValueAttribute)
         let rangeSettable = settable(element, kAXSelectedTextRangeAttribute)
         let allowed = !Self.nonTextRoles.contains(role) || valueSettable || rangeSettable
