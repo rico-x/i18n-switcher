@@ -325,7 +325,8 @@ final class KeyboardTap: @unchecked Sendable {
         if acceptsTestInput {
             SelfTest.trace.add("tap   key kc=\(keyCode) layout=\(layout.map(String.init) ?? "-") current=\(snapshot.current.map(String.init) ?? "-") word=\(engine.currentWordLength) swallow=\(swallow)")
         }
-        if wasEmpty && engine.currentWordLength == 1 {
+        if wasEmpty && engine.currentWordLength == 1 &&
+            (snapshot.strictField || snapshot.manualAddressBar || snapshot.bindings.actions.values.contains(.phrase)) {
             probe.ensure(context: engine.contextGeneration, pid: snapshot.frontmostPID)
         }
         if swallow {
