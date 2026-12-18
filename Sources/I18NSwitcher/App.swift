@@ -292,17 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         frontApp = app
         metrics.noteApp(app.processIdentifier, name: app.bundleIdentifier ?? app.localizedName)
         restoreLayout(for: app)
-        let mode = Exclusions.mode(for: app)
-        let keycodes = Exclusions.usesKeycodes(app)
-        let boundaryOnly = Exclusions.timing(for: app) == .boundaryOnly
-        shared.update { state in
-            state.appMode = mode
-            state.keycodeTyping = keycodes
-            state.boundaryOnly = boundaryOnly
-            state.frontmostPID = app.processIdentifier
-            state.appVersion += 1
-        }
-        refreshStatus()
+        applyRule(activated: true)
     }
 
     /// The layout now selected belongs to the frontmost application (typed, switched or corrected).
@@ -334,12 +324,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Rules changed: apply them to the frontmost application at once.
-    private func applyRule() {
+    private func applyRule(activated: Bool = false) {
         guard let app = frontApp else { return }
+        let id = app.bundleIdentifier ?? ""
+        let profiles = Profiles.current
+        let profile = profiles.profile(for: id)
+        var options = Settings.cursorIndicator
+        if let cursor = profile.cursor { options.enabled = cursor }
+        cursorIndicator.apply(options)
         let mode = Exclusions.mode(for: app)
         let keycodes = Exclusions.usesKeycodes(app)
         let boundaryOnly = Exclusions.timing(for: app) == .boundaryOnly
         shared.update { state in
+            if activated || state.appMode != mode || state.keycodeTyping != keycodes {
+                state.appVersion += 1
+            }
+            state.frontmostPID = app.processIdentifier
             state.appMode = mode
             state.keycodeTyping = keycodes
             state.boundaryOnly = boundaryOnly
@@ -401,8 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.onSetMenuBarStyle = { [weak self] style in self?.setMenuBarStyle(style) }
         status.onSetIndicator = { [weak self] options in
             Settings.cursorIndicator = options
-            self?.cursorIndicator.apply(options)
-            self?.refreshStatus()
+            self?.applyRule()
         }
         status.onSelectLayout = { [weak self] id in self?.inputSources.select(id: id) }
         status.onToggleMidWord = { [weak self] in
@@ -505,6 +504,9 @@ extension AppDelegate {
     }
 
     private func prepareMenus() {
+        populateProfile(status.profile, id: frontApp?.bundleIdentifier ?? "",
+                        layouts: inputSources.entries.map { ($0.id, $0.name) },
+                        changed: { [weak self] in self?.applyRule() })
         let durations = status.durations
         durations.removeAllItems()
         for minutes in [5, 15, 60] {

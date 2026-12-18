@@ -38,6 +38,7 @@ final class StatusController: NSObject {
     var onToggleKeycodes: (() -> Void)?
     var onToggleBoundaryOnly: (() -> Void)?
     let gestures = NSMenu()
+    let profile = NSMenu()
     let durations = NSMenu()
     var prepare: (() -> String)?
     var onShowSecureInput: (() -> Void)?
@@ -99,6 +100,10 @@ final class StatusController: NSObject {
         appMenu.addItem(keycodesItem)
         keycodesItem.toolTip = "Для удалённых рабочих столов, виртуальных машин и приложений, которые не принимают символы"
         appItem.submenu = appMenu
+
+        let profileItem = NSMenuItem(title: "Профиль", action: nil, keyEquivalent: "")
+        profileItem.submenu = profile
+        appMenu.addItem(profileItem)
 
         let gesturesItem = NSMenuItem(title: "Клавиши", action: nil, keyEquivalent: "")
         gesturesItem.submenu = gestures
