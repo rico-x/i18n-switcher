@@ -56,6 +56,28 @@ struct Bindings: Codable, Equatable {
     }
 }
 
+enum Pause: Equatable {
+    case running, indefinite, until(Date), application(pid_t)
+
+    func active(now: Date, pid: pid_t) -> Bool {
+        switch self {
+        case .running: false
+        case .indefinite: true
+        case .until(let date): now < date
+        case .application(let original): original == pid
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .running: "Пауза"
+        case .indefinite: "Продолжить работу"
+        case .application: "Продолжить (пауза до смены приложения)"
+        case .until(let date): "Продолжить (осталось \(max(1, Int(ceil(date.timeIntervalSinceNow / 60)))) мин)"
+        }
+    }
+}
+
 final class CommandItem: NSMenuItem {
     private var performAction: (() -> Void)?
     init(_ title: String, checked: Bool = false, perform: @escaping () -> Void) {

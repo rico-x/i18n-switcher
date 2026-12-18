@@ -14,4 +14,13 @@ struct ControlsTests {
         let loaded = try JSONDecoder().decode(Bindings.self, from: JSONEncoder().encode(b))
         #expect(loaded == b)
     }
+
+    @Test func pauseBoundary() {
+        let now = Date()
+        let pause = Pause.until(now.addingTimeInterval(300))
+        #expect(pause.active(now: now, pid: 1))
+        #expect(!pause.active(now: now.addingTimeInterval(300), pid: 1))
+        #expect(!Pause.application(1).active(now: now, pid: 2))
+        #expect(Pause.application(1).active(now: now, pid: 1))
+    }
 }

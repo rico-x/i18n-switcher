@@ -38,6 +38,7 @@ final class StatusController: NSObject {
     var onToggleKeycodes: (() -> Void)?
     var onToggleBoundaryOnly: (() -> Void)?
     let gestures = NSMenu()
+    let durations = NSMenu()
     var prepare: (() -> String)?
     var onShowSecureInput: (() -> Void)?
     var onSetMenuBarStyle: ((Settings.MenuBarStyle) -> Void)?
@@ -133,6 +134,9 @@ final class StatusController: NSObject {
         midWordItem.toolTip = "Исправлять слово после 4 букв, как только его начало может быть только словом другого языка"
         menu.addItem(midWordItem)
         menu.addItem(pauseItem)
+        let duration = NSMenuItem(title: "Приостановить на…", action: nil, keyEquivalent: "")
+        duration.submenu = durations
+        menu.addItem(duration)
         menu.addItem(accessItem)
         menu.addItem(.separator())
         menu.addItem(appItem)

@@ -63,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var tap: KeyboardTap?
     private var activity: NSObjectProtocol?
     private var retryTimer: Timer?
+    private var pause = Pause.running
+    private var pauseTimer: Timer?
     private var statsTimer: Timer?
     private var selfTest: SelfTest?
     private var frontApp: NSRunningApplication?
@@ -285,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func activated(_ app: NSRunningApplication?) {
         guard let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        if pause != .running && !pause.active(now: Date(), pid: app.processIdentifier) { setPause(.running) }
         frontApp = app
         metrics.noteApp(app.processIdentifier, name: app.bundleIdentifier ?? app.localizedName)
         restoreLayout(for: app)
@@ -350,13 +353,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.refreshStatus()
         }
         status.onTogglePause = { [weak self] in
-            self?.shared.update { $0.paused.toggle() }
-            self?.refreshStatus()
+            guard let self else { return }
+            self.setPause(self.pause == .running ? .indefinite : .running)
         }
         status.prepare = { [weak self] in
             guard let self else { return "Пауза" }
             self.prepareMenus()
-            return "Пауза"
+            return self.pause.title
         }
         status.onToggleStrict = { [weak self] in
             Settings.strictField.toggle()
@@ -475,12 +478,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension AppDelegate {
+    private func setPause(_ value: Pause) {
+        pauseTimer?.invalidate()
+        pauseTimer = nil
+        pause = value
+        if case .until(let date) = value {
+            let timer = Timer(fire: date, interval: 0, repeats: false) { [weak self] _ in
+                self?.setPause(.running)
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            pauseTimer = timer
+        }
+        shared.update { $0.paused = value != .running; $0.appVersion += 1 }
+        refreshStatus()
+    }
+
     private func updateBindings(_ bindings: Bindings) {
         Settings.bindings = bindings
         shared.update { $0.bindings = bindings; $0.appVersion += 1 }
     }
 
     private func prepareMenus() {
+        let durations = status.durations
+        durations.removeAllItems()
+        for minutes in [5, 15, 60] {
+            durations.addItem(CommandItem("\(minutes) мин") { [weak self] in
+                self?.setPause(.until(Date().addingTimeInterval(Double(minutes * 60))))
+            })
+        }
+        durations.addItem(CommandItem("До смены приложения") { [weak self] in
+            guard let self, let pid = self.frontApp?.processIdentifier else { return }
+            self.setPause(.application(pid))
+        })
+        durations.addItem(CommandItem("До ручного включения") { [weak self] in self?.setPause(.indefinite) })
         let menu = status.gestures
         menu.removeAllItems()
         let current = shared.read().bindings
