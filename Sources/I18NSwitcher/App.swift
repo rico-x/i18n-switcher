@@ -96,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.midWord = Settings.midWord
             state.strictField = Settings.strictField
             state.acceptSynthetic = Settings.acceptSynthetic
+            state.skipLongReselection = !selfTestMode && UserDefaults.standard.bool(forKey: "skipLongReselection")
             state.manualPair = UserDefaults.standard.stringArray(forKey: "manualPair") ?? []
             state.bindings = selfTestMode ? Bindings() : Settings.bindings
             state.learnFromUndo = Settings.learnFromUndo
@@ -575,6 +576,11 @@ extension AppDelegate {
         let tools = status.tools
         tools.removeAllItems()
         tools.addItem(CommandItem("Диагностика…") { [weak self] in self?.diagnostics() })
+        let skip = shared.read().skipLongReselection
+        tools.addItem(CommandItem("Не выделять повторно текст длиннее 256 символов", checked: skip) { [weak self] in
+            UserDefaults.standard.set(!skip, forKey: "skipLongReselection")
+            self?.shared.update { $0.skipLongReselection = !skip }
+        })
     }
 
     private func diagnostics() {

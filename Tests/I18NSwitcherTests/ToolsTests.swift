@@ -14,6 +14,13 @@ struct ToolsTests {
         #expect(!metrics.snapshot().contains(marker))
     }
 
+    @Test func longSelectionsRetainDefaultAndSkipOnlyByOptIn() {
+        var state = SharedSnapshot()
+        #expect(state.reselect(4096) == 4096)
+        state.skipLongReselection = true
+        #expect(state.reselect(256) == 256 && state.reselect(257) == 0)
+    }
+
     @Test func directionalMapping() {
         let text = Transforms.mapKeys("ghbdtn 🌍", from: .fixtureUS, to: .fixtureRussianPC)
         #expect(text == "привет 🌍")

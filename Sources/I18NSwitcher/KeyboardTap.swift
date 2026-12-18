@@ -540,7 +540,7 @@ final class KeyboardTap: @unchecked Sendable {
             guard converted != text else { return }
             activeContext = context
             if apply(Replacement(remove: 0, text: converted, boundary: nil, switchTo: target,
-                                 selectBack: converted.count), manual: true) {
+                                 selectBack: snapshot.reselect(converted.count)), manual: true) {
                 engine.resetContext("ручная пара", now: monotonicNow())
                 metrics.update { $0.selectionFixes += 1 }
             }
@@ -553,7 +553,7 @@ final class KeyboardTap: @unchecked Sendable {
             guard converted != text else { return }
             activeContext = engine.contextGeneration
             let replacement = Replacement(remove: 0, text: converted, boundary: nil, switchTo: nil,
-                                          selectBack: converted.count)
+                                          selectBack: snapshot.reselect(converted.count))
             if apply(replacement, manual: true) {
                 engine.resetContext("заменено выделение (\(action.rawValue))", now: monotonicNow())
                 metrics.update {
@@ -577,7 +577,7 @@ final class KeyboardTap: @unchecked Sendable {
                 }
                 activeContext = engine.contextGeneration
                 let replacement = Replacement(remove: 0, text: converted, boundary: nil, switchTo: target,
-                                              selectBack: converted.count)
+                                              selectBack: snapshot.reselect(converted.count))
                 if apply(replacement, manual: true) {
                     engine.resetContext("заменено выделение", now: monotonicNow())
                     metrics.update {
