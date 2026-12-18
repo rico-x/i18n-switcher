@@ -108,7 +108,7 @@ final class FocusProbe: @unchecked Sendable {
         return (allowed, "\(app): \(role)/\(subrole) value=\(valueSettable) range=\(rangeSettable)")
     }
 
-    private enum Selection {
+    enum Selection {
         case text(String)
         case none
         /// Nothing selected; the text before the caret.
@@ -163,17 +163,39 @@ final class FocusProbe: @unchecked Sendable {
         }
     }
 
+    /// Do not read another process’s field. A foreground selection can still be
+    /// requested via the guarded clipboard path. Never copy for a caret-only command.
+    static func selectionFallback(owner: pid_t?, pid: pid_t, caretOnly: Bool) -> Selection? {
+        guard owner == pid else { return caretOnly ? .blocked : .unknown }
+        return nil
+    }
+
     private func axSelection(pid: pid_t, origin: UInt64?, deadline: UInt64, isCurrent: () -> Bool) -> Selection {
         if IsSecureEventInputEnabled() { return .blocked }
         guard let element = accessibleFocus(pid: pid).0 else { return .unknown }
         if string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return .blocked }
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
-              let text = value as? String else { return .unknown }
-        guard text.isEmpty else { return text.count > 4096 ? .none : .text(text) }
+        var owner: pid_t = 0
+        let validOwner = AXUIElementGetPid(element, &owner) == .success
+        if let fallback = Self.selectionFallback(owner: validOwner ? owner : nil, pid: pid, caretOnly: false) {
+            return fallback
+        }
+        // If a text field explicitly reports a collapsed caret there is no need to
+        // ask for selected text or send Cmd+C to find out whether there is a selection.
+        let range = selectionRange(element)
+        if range?.length != 0 {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
+                  let text = value as? String else { return .unknown }
+            guard text.isEmpty else { return text.count > 4096 ? .none : .text(text) }
+        }
         guard let origin, let field = typingField, field.context == origin, CFEqual(element, field.element),
               monotonicNow() <= deadline, DispatchQueue.main.sync(execute: isCurrent) else { return .none }
-        return textBeforeCaret(element, deadline: deadline).map(Selection.caret) ?? .none
+        guard let range, range.length == 0,
+              let text = textBeforeCaret(element, range: range, deadline: deadline) else { return .none }
+        guard let focused = focusedElement(pid: pid).0, CFEqual(focused, element),
+              let current = selectionRange(element), current.location == range.location, current.length == 0
+        else { return .blocked }
+        return .caret(text)
     }
 
     /// UTF-16 units read before the caret: more than the longest word.
@@ -193,12 +215,16 @@ final class FocusProbe: @unchecked Sendable {
         return text
     }
 
-    private func textBeforeCaret(_ element: AXUIElement, deadline: UInt64) -> String? {
+    private func selectionRange(_ element: AXUIElement) -> CFRange? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
-        guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.length == 0 else { return nil }
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0 else { return nil }
+        return range
+    }
+
+    private func textBeforeCaret(_ element: AXUIElement, range: CFRange, deadline: UInt64) -> String? {
         var count: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &count)
         return Self.contextBeforeCaret(position: range.location, length: (count as? NSNumber)?.intValue) {
