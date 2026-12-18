@@ -71,7 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var exclusionsWindow = ExclusionsWindow()
     private lazy var wordsWindow: WordsWindow = {
         let window = WordsWindow()
-        window.onLearnChanged = { [weak self] learn in self?.shared.update { $0.learnFromUndo = learn } }
+        window.onLearnChanged = { [weak self] _ in self?.applyRule() }
         return window
     }()
     private let secureInput = SecureInputMonitor()
@@ -180,11 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.applyRule()
         }
         NotificationCenter.default.addObserver(forName: WordExceptions.changed, object: nil, queue: .main) { [weak self] _ in
-            let words = WordExceptions.words
-            self?.shared.update { state in
-                state.wordExceptions = words
-                state.exceptionsVersion += 1
-            }
+            self?.applyRule()
         }
         secureInput.onChange = { [weak self] in self?.refreshStatus() }
         secureInput.start()
@@ -235,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.paused = false
             state.autoSwitch = true
             state.strictField = true
+            state.learnFromUndo = true
             state.appVersion += 1
         }
         // ⌘C reaches a text view only as a menu key equivalent, as in any real app.
@@ -319,8 +316,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             shared.update { $0.autoSwitch = Settings.autoSwitch }
             NSSound(named: Settings.autoSwitch ? "Tink" : "Pop")?.play()
             refreshStatus()
-        case .rejected(let word):
-            WordExceptions.learn(word)
+        case .rejected(let word, let scope):
+            WordList(scope: scope).learn(word)
         }
     }
 
@@ -330,6 +327,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let id = app.bundleIdentifier ?? ""
         let profiles = Profiles.current
         let profile = profiles.profile(for: id)
+        let scope = profiles.learnScope(for: id, enabled: Settings.learnFromUndo)
+        var words = WordExceptions.words
+        if !id.isEmpty {
+            words.formUnion(WordList(scope: "app." + id).words)
+            if let group = profiles.assigned[id] { words.formUnion(WordList(scope: "group." + group).words) }
+        }
         var options = Settings.cursorIndicator
         if let cursor = profile.cursor { options.enabled = cursor }
         cursorIndicator.apply(options)
@@ -341,6 +344,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 state.appVersion += 1
             }
             state.frontmostPID = app.processIdentifier
+            state.wordExceptions = words
+            state.exceptionsVersion += 1
+            state.learningScope = scope
+            state.learnFromUndo = scope != nil
             state.appMode = mode
             state.keycodeTyping = keycodes
             state.boundaryOnly = boundaryOnly
@@ -507,6 +514,7 @@ extension AppDelegate {
     private func prepareMenus() {
         populateProfile(status.profile, id: frontApp?.bundleIdentifier ?? "",
                         layouts: inputSources.entries.map { ($0.id, $0.name) },
+                        editWords: { [weak self] in self?.wordsWindow.show(scope: $0) },
                         changed: { [weak self] in self?.applyRule() })
         let durations = status.durations
         durations.removeAllItems()

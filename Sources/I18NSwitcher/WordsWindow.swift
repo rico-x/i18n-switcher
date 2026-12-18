@@ -18,8 +18,14 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: WordExceptions.changed, object: nil)
     }
 
-    func show() {
+    private var list = WordList()
+
+    func show(scope: String = "") {
+        if scope != list.scope { field.stringValue = "" }
+        list = WordList(scope: scope)
         if window == nil { build() }
+        window?.title = scope.isEmpty ? "Слова для всех приложений" : "Слова — " + String(scope.dropFirst(scope.hasPrefix("app.") ? 4 : 6))
+        learnBox.isHidden = !scope.isEmpty
         reload()
         if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
         window?.makeKeyAndOrderFront(nil)
@@ -102,8 +108,8 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
 
     @objc private func reload() {
         guard window != nil else { return }
-        let learned = WordExceptions.learned
-        words = (WordExceptions.manual.map { ($0, false) } + learned.map { ($0, true) })
+        let learned = list.learned
+        words = (list.manual.map { ($0, false) } + learned.map { ($0, true) })
             .sorted { $0.word < $1.word }
         table.reloadData()
         forgetButton.title = learned.isEmpty ? "Забыть изученные" : "Забыть изученные (\(learned.count))"
@@ -122,7 +128,7 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
     @objc private func add() {
         let word = field.stringValue
         guard !word.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        WordExceptions.add(word)
+        list.add(word)
         field.stringValue = ""
         let added = word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let row = words.firstIndex(where: { $0.word == added }) {
@@ -134,7 +140,7 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
     @objc private func removeSelected() {
         let selected = table.selectedRowIndexes.compactMap { $0 < words.count ? words[$0].word : nil }
         guard !selected.isEmpty else { return }
-        WordExceptions.remove(selected)
+        list.remove(selected)
     }
 
     @objc private func forgetLearned() {
@@ -144,7 +150,7 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
         alert.addButton(withTitle: "Забыть")
         alert.addButton(withTitle: "Отмена")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        WordExceptions.forgetLearned()
+        list.forgetLearned()
     }
 
     @objc private func toggleLearn() {

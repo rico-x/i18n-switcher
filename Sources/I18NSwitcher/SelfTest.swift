@@ -561,7 +561,7 @@ final class SelfTest: NSObject {
             try doubleShift()
         }
         expectNotice("Отменённое слово запоминается без пунктуации") {
-            if case .rejected("ghbdtn") = $0 { return true }
+            if case .rejected("ghbdtn", _) = $0 { return true }
             return false
         }
     }

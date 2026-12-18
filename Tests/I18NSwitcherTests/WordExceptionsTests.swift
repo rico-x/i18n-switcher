@@ -20,6 +20,25 @@ struct WordExceptionsTests {
         try body(suite)
     }
 
+    @Test func perApplicationAndGroupAreIsolated() {
+        withSuite { _ in
+            var profiles = Profiles()
+            profiles.assigned = ["A": "Work", "B": "Work"]
+            profiles.values["group.Work"] = AppProfile(learning: .group)
+            #expect(profiles.learnScope(for: "B", enabled: false) == "group.Work")
+            #expect(profiles.learnScope(for: "C", enabled: false) == nil)
+            let local = WordList(scope: "app.A")
+            local.learn("ns")
+            let group = WordList(scope: profiles.key(for: "B"))
+            group.add("shared")
+            #expect(!group.words.contains("ns"))
+            #expect(WordList(scope: profiles.key(for: "A")).words == ["shared"])
+            #expect(WordExceptions.words.isEmpty)
+            local.forgetLearned()
+            #expect(group.manual == ["shared"] && local.words.isEmpty)
+        }
+    }
+
     @Test func existingListStaysManual() {
         withSuite { suite in
             suite.set(["git", "ok"], forKey: "wordExceptions")

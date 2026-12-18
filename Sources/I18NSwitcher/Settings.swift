@@ -127,17 +127,29 @@ enum WordExceptions {
     static let changed = Notification.Name("local.i18n-switcher.words")
     /// Tests swap in a suite of their own.
     nonisolated(unsafe) static var defaults = UserDefaults.standard
-    private static let manualKey = "wordExceptions"
-    private static let learnedKey = "learnedWords"
+    static var manual: [String] { WordList().manual }
+    static var learned: [String] { WordList().learned }
+    static var words: Set<String> { WordList().words }
+    static func add(_ word: String) { WordList().add(word) }
+    static func learn(_ word: String) { WordList().learn(word) }
+    static func remove(_ words: [String]) { WordList().remove(words) }
+    static func forgetLearned() { WordList().forgetLearned() }
+}
 
-    static var manual: [String] { load(manualKey).sorted() }
+struct WordList {
+    var scope = ""
+    var defaults = WordExceptions.defaults
+    private var manualKey: String { scope.isEmpty ? "wordExceptions" : "manual." + scope }
+    private var learnedKey: String { scope.isEmpty ? "learnedWords" : "learned." + scope }
+
+    var manual: [String] { load(manualKey).sorted() }
     /// Learned words that are not also manual.
-    static var learned: [String] { load(learnedKey).subtracting(load(manualKey)).sorted() }
+    var learned: [String] { load(learnedKey).subtracting(load(manualKey)).sorted() }
     /// Everything auto-correction skips.
-    static var words: Set<String> { load(manualKey).union(load(learnedKey)) }
+    var words: Set<String> { load(manualKey).union(load(learnedKey)) }
 
     /// Adds a word by hand; a learned one becomes manual.
-    static func add(_ word: String) {
+    func add(_ word: String) {
         guard let word = normalized(word) else { return }
         var manual = load(manualKey), learned = load(learnedKey)
         let added = manual.insert(word).inserted
@@ -147,39 +159,39 @@ enum WordExceptions {
     }
 
     /// Remembers a word whose correction the user undid, unless it is already listed.
-    static func learn(_ word: String) {
+    func learn(_ word: String) {
         guard let word = normalized(word), !load(manualKey).contains(word) else { return }
         var learned = load(learnedKey)
         guard learned.insert(word).inserted else { return }
         save(manual: load(manualKey), learned: learned)
     }
 
-    static func remove(_ removed: [String]) {
+    func remove(_ removed: [String]) {
         save(manual: load(manualKey).subtracting(removed), learned: load(learnedKey).subtracting(removed))
     }
 
     /// Drops every learned word; the manual list stays.
-    static func forgetLearned() {
+    func forgetLearned() {
         save(manual: load(manualKey), learned: [])
     }
 
-    private static func normalized(_ word: String) -> String? {
+    private func normalized(_ word: String) -> String? {
         let word = word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return word.isEmpty || word.contains(" ") ? nil : word
     }
 
-    private static func load(_ key: String) -> Set<String> {
+    private func load(_ key: String) -> Set<String> {
         Set(defaults.stringArray(forKey: key) ?? [])
     }
 
-    private static func save(manual: Set<String>, learned: Set<String>) {
+    private func save(manual: Set<String>, learned: Set<String>) {
         defaults.set(manual.sorted(), forKey: manualKey)
         if learned.isEmpty {
             defaults.removeObject(forKey: learnedKey)
         } else {
             defaults.set(learned.sorted(), forKey: learnedKey)
         }
-        NotificationCenter.default.post(name: changed, object: nil)
+        NotificationCenter.default.post(name: WordExceptions.changed, object: nil)
     }
 }
 

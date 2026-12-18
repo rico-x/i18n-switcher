@@ -1,8 +1,21 @@
 import AppKit
 
 struct AppProfile: Codable, Equatable {
+    enum Learning: String, Codable, CaseIterable {
+        case general, disabled, global, app, group
+        var title: String {
+            switch self {
+            case .general: "По общей настройке"
+            case .disabled: "Не запоминать"
+            case .global: "Для всех приложений"
+            case .app: "Для этого приложения"
+            case .group: "Для профиля"
+            }
+        }
+    }
     var cursor: Bool?
     var layout: String?
+    var learning = Learning.general
 }
 
 struct Profiles: Codable, Equatable {
@@ -11,6 +24,16 @@ struct Profiles: Codable, Equatable {
 
     func key(for id: String) -> String { assigned[id].map { "group." + $0 } ?? "app." + id }
     func profile(for id: String) -> AppProfile { values[key(for: id)] ?? AppProfile() }
+
+    func learnScope(for id: String, enabled: Bool) -> String? {
+        switch profile(for: id).learning {
+        case .general: enabled ? "" : nil
+        case .global: ""
+        case .disabled: nil
+        case .app: "app." + id
+        case .group: key(for: id)
+        }
+    }
 
     static var current: Profiles {
         get {
@@ -24,7 +47,7 @@ struct Profiles: Codable, Equatable {
 
 extension AppDelegate {
     func populateProfile(_ menu: NSMenu, id: String, layouts: [(String, String)],
-                         changed: @escaping () -> Void) {
+                         editWords: @escaping (String) -> Void, changed: @escaping () -> Void) {
         menu.removeAllItems()
         guard !id.isEmpty else { return }
         var profiles = Profiles.current
@@ -71,6 +94,18 @@ extension AppDelegate {
         language.addItem(CommandItem("По общей настройке", checked: profile.layout == nil) { profile.layout = nil; save() })
         for (source, name) in layouts {
             language.addItem(CommandItem(name, checked: profile.layout == source) { profile.layout = source; save() })
+        }
+        let learning = menu.group("Запоминать отмены")
+        for scope in AppProfile.Learning.allCases where scope != .group || profiles.assigned[id] != nil {
+            learning.addItem(CommandItem(scope.title, checked: profile.learning == scope) {
+                profile.learning = scope
+                save()
+            })
+        }
+        menu.addItem(.separator())
+        menu.addItem(CommandItem("Слова этого приложения…") { editWords("app." + id) })
+        if profiles.assigned[id] != nil {
+            menu.addItem(CommandItem("Слова профиля…") { editWords(key) })
         }
     }
 }

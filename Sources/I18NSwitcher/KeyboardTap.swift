@@ -7,7 +7,7 @@ enum TapNotice: Sendable {
     /// Left + right Shift: toggle auto-correction.
     case toggleAutoSwitch
     /// Double Shift undid an automatic correction of this word.
-    case rejected(String)
+    case rejected(String, scope: String)
 }
 
 /// What to do with the selected text.
@@ -429,7 +429,7 @@ final class KeyboardTap: @unchecked Sendable {
         if fixed {
             metrics.update { $0.manualFixes += 1 }
             if let word = engine.takeRejected(), snapshot.learnFromUndo, !word.isEmpty {
-                notify(.rejected(word))
+                if let scope = snapshot.learningScope { notify(.rejected(word, scope: scope)) }
             }
         } else {
             let line = "\(gesture): \(engine.diagnosis(now: monotonicNow())), режим \(snapshot.appMode.rawValue)"

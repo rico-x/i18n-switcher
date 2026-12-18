@@ -73,6 +73,7 @@ struct SharedSnapshot {
     var bindings = Bindings()
     var manualPair: [String] = []
     /// Undoing an automatic correction with double Shift adds the word to the exceptions.
+    var learningScope: String? = ""
     var learnFromUndo = true
     var wordExceptions: Set<String> = []
     var exceptionsVersion = 0

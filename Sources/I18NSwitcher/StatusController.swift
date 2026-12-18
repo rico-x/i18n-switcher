@@ -101,7 +101,7 @@ final class StatusController: NSObject {
         keycodesItem.toolTip = "Для удалённых рабочих столов, виртуальных машин и приложений, которые не принимают символы"
         appItem.submenu = appMenu
 
-        let profileItem = NSMenuItem(title: "Профиль", action: nil, keyEquivalent: "")
+        let profileItem = NSMenuItem(title: "Профиль и словарь", action: nil, keyEquivalent: "")
         profileItem.submenu = profile
         appMenu.addItem(profileItem)
 
