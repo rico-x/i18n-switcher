@@ -35,6 +35,8 @@ final class Metrics: @unchecked Sendable {
         /// How long the call that selects a layout keeps the main thread.
         var switchCalls: [UInt64] = []
         var switchCallCount = 0
+        var slowSwitches = 0
+        var switchFailures = 0
         var replayLayoutMisses = 0
         /// Keys that came with the previous layout's character right after a switch and were
         /// given the new layout's one.
@@ -110,6 +112,22 @@ final class Metrics: @unchecked Sendable {
         }
     }
 
+    /// Local panel may show the decision; export uses only numeric aggregates.
+    func snapshot(includeOutcome: Bool = false) -> String {
+        let data = lock.withLockUnchecked { $0 }
+        let recent = Array(data.recent.prefix(min(data.events, Data.ringSize)))
+        var lines = [
+            "Автоисправления   \(data.corrections)     Ручные   \(data.manualFixes)     Выделения   \(data.selectionFixes)",
+            "Блокировки поля   \(data.blockedByField)     Прерывания   \(data.cutReplacements)     Тайм-ауты   \(data.timeouts)",
+            "Перезапуски перехвата   \(data.tapReenabled)     Через буфер   \(data.selectionViaClipboard)",
+            "Смена дольше 100 мс   \(data.slowSwitches)     Отказы   \(data.switchFailures)",
+            "", "Обработка клавиш", summary(recent), "Переключение раскладки", summary(data.switchCalls),
+            "Отправка замены", summary(data.injectRoundTrips)
+        ]
+        if includeOutcome, let outcome = data.recentWords.last?.1 { lines.insert(outcome, at: 0) }
+        return lines.joined(separator: "\n")
+    }
+
     /// Text report, or nil if nothing changed since the last call with `onlyIfChanged`.
     func report(onlyIfChanged: Bool = false) -> String? {
         let data: Data? = lock.withLockUnchecked { data in
@@ -173,7 +191,7 @@ final class Metrics: @unchecked Sendable {
         return proc_name(pid, &buffer, UInt32(buffer.count)) > 0 ? "\(String(cString: buffer)) (pid \(pid))" : "pid \(pid)"
     }
 
-    private func summary(_ values: [UInt64], p99: Bool = false) -> String {
+    private func summary(_ values: [UInt64], p99: Bool = true) -> String {
         guard !values.isEmpty else { return "нет данных" }
         let sorted = values.sorted()
         let median = sorted[sorted.count / 2]

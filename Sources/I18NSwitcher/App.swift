@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import I18NCore
 
 @main
@@ -517,6 +518,7 @@ extension AppDelegate {
                         layouts: inputSources.entries.map { ($0.id, $0.name) },
                         editWords: { [weak self] in self?.wordsWindow.show(scope: $0) },
                         changed: { [weak self] in self?.applyRule() })
+        prepareTools()
         let durations = status.durations
         durations.removeAllItems()
         for minutes in [5, 15, 60] {
@@ -565,5 +567,46 @@ extension AppDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(CommandItem("Вернуть стандартные действия") { [weak self] in self?.updateBindings(Bindings()) })
+    }
+}
+
+extension AppDelegate {
+    private func prepareTools() {
+        let tools = status.tools
+        tools.removeAllItems()
+        tools.addItem(CommandItem("Диагностика…") { [weak self] in self?.diagnostics() })
+    }
+
+    private func diagnostics() {
+        while true {
+            let state = shared.read()
+            let active = tap != nil && AXIsProcessTrusted()
+            let header = "Перехват " + (active ? "активен" : "недоступен") +
+                " · защищённый ввод " + (secureInput.blockingApp == nil ? "выключен" : "включён")
+            let mode = state.paused ? pause.title : state.appMode.title
+            let alert = NSAlert()
+            alert.messageText = "i18n-switcher · " + AppVersion.version
+            let view = NSTextField(wrappingLabelWithString: [header,
+                "\(frontApp?.localizedName ?? "—") · \(inputSources.currentLabel) · \(mode)", "",
+                metrics.snapshot(includeOutcome: true)].joined(separator: "\n"))
+            view.frame = NSRect(x: 0, y: 0, width: 530, height: 245)
+            view.isSelectable = true
+            alert.accessoryView = view
+            alert.addButton(withTitle: "Закрыть")
+            alert.addButton(withTitle: "Проверить")
+            alert.addButton(withTitle: "Экспорт сводки…")
+            switch alert.runModal() {
+            case .alertSecondButtonReturn:
+                let layouts = state.layouts
+                let ready = layouts.contains { $0.language == .russian } && layouts.contains { $0.language == .english }
+                let test = Transforms.convertSelection("ghbdtn", first: .fixtureUS, second: .fixtureRussianPC)
+                UserTools.message("Локальная проверка", header + "\nПара RU и EN " + (ready ? "есть" : "не найдена")
+                                  + "\nТестовая строка   ghbdtn → " + test + "\n" + Detector.appSummary)
+            case .alertThirdButtonReturn:
+                let report = AppVersion.summary + "\n" + metrics.snapshot()
+                UserTools.export(Data(report.utf8), name: "i18n-diagnostics.txt", type: .plainText)
+            default: return
+            }
+        }
     }
 }

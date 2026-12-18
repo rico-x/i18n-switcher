@@ -5,8 +5,8 @@
 	<!-- The event tap and posted keys need only the Accessibility permission. -->
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
-	<!-- "Choose in Applications…" in the exclusions window. -->
-	<key>com.apple.security.files.user-selected.read-only</key>
+	<!-- Open and save panels for applications, portable settings and diagnostics. -->
+	<key>com.apple.security.files.user-selected.read-write</key>
 	<true/>
 </dict>
 </plist>

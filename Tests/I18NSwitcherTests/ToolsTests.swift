@@ -4,6 +4,16 @@ import Testing
 @testable import I18NSwitcher
 
 struct ToolsTests {
+    @Test func exportUsesOnlyAggregates() {
+        let metrics = Metrics()
+        let marker = UUID().uuidString
+        metrics.probe(marker)
+        metrics.noteApp(123, name: marker)
+        metrics.update { $0.recentWords.append((123, marker)) }
+        #expect(metrics.snapshot(includeOutcome: true).contains(marker))
+        #expect(!metrics.snapshot().contains(marker))
+    }
+
     @Test func directionalMapping() {
         let text = Transforms.mapKeys("ghbdtn 🌍", from: .fixtureUS, to: .fixtureRussianPC)
         #expect(text == "привет 🌍")

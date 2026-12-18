@@ -38,6 +38,7 @@ final class StatusController: NSObject {
     var onToggleKeycodes: (() -> Void)?
     var onToggleBoundaryOnly: (() -> Void)?
     let gestures = NSMenu()
+    let tools = NSMenu()
     let profile = NSMenu()
     let durations = NSMenu()
     var prepare: (() -> String)?
@@ -160,6 +161,9 @@ final class StatusController: NSObject {
             menu.addItem(tool)
         }
         menu.addItem(.separator())
+        let toolsItem = NSMenuItem(title: "Настройки и диагностика", action: nil, keyEquivalent: "")
+        toolsItem.submenu = tools
+        menu.addItem(toolsItem)
         menu.addItem(debugItem)
         menu.addItem(.separator())
         let versionItem = NSMenuItem(title: "Версия \(AppVersion.summary)", action: nil, keyEquivalent: "")
