@@ -50,4 +50,5 @@ enum UserTools {
         } catch { message("Импорт отменён", error.localizedDescription); return false }
     }
 
+    static let releases = URL(string: "https://github.com/rico-x/i18n-switcher/releases")!
 }

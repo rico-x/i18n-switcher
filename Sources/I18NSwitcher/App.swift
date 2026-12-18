@@ -605,6 +605,10 @@ extension AppDelegate {
             NotificationCenter.default.post(name: Exclusions.changed, object: nil)
             self.applyRule()
         })
+        tools.addItem(.separator())
+        tools.addItem(CommandItem("Открыть выпуски на GitHub…") {
+            NSWorkspace.shared.open(UserTools.releases)
+        })
     }
 
     private func diagnostics() {
