@@ -135,7 +135,7 @@ final class FocusProbe: @unchecked Sendable {
 
     /// Ask Accessibility first. Only an unknown selection permits the clipboard
     /// fallback. A blocked or stale request must not switch the layout.
-    func readSelection(_ request: SelectionRequest, allowClipboard: Bool, origin: UInt64?, deadline: UInt64,
+    func readSelection(_ request: SelectionRequest, origin: UInt64?, deadline: UInt64,
                        isCurrent: @escaping @Sendable () -> Bool,
                        copyDelivered: @escaping @Sendable () -> Bool,
                        completion: @escaping @Sendable (SelectionResult, Bool) -> Void) {
@@ -143,12 +143,11 @@ final class FocusProbe: @unchecked Sendable {
             guard DispatchQueue.main.sync(execute: isCurrent) else { completion(.cancelled, false); return }
             let result: SelectionResult
             var viaClipboard = false
-            switch Self.forceClipboard || Self.disabled ? .unknown : axSelection(pid: request.pid, phrase: !allowClipboard, origin: origin, deadline: deadline, isCurrent: isCurrent) {
+            switch Self.forceClipboard || Self.disabled ? .unknown : axSelection(pid: request.pid, origin: origin, deadline: deadline, isCurrent: isCurrent) {
             case .text(let text): result = .selection(text)
             case .none: result = .selection(nil)
             case .caret(let text): result = .beforeCaret(text)
             case .blocked: result = .cancelled
-            case .unknown where !allowClipboard: result = .cancelled
             case .unknown:
                 viaClipboard = true
                 result = Clipboard.copySelection(serial: request.serial, copyDelivered: copyDelivered,
@@ -174,26 +173,25 @@ final class FocusProbe: @unchecked Sendable {
     }
 
     /// Do not read another process’s field. A foreground selection can still be
-    /// requested via the guarded clipboard path. Never copy for a caret-only command.
-    static func selectionFallback(owner: pid_t?, pid: pid_t, caretOnly: Bool) -> Selection? {
-        guard owner == pid else { return caretOnly ? .blocked : .unknown }
+    /// requested via the guarded clipboard path.
+    static func selectionFallback(owner: pid_t?, pid: pid_t) -> Selection? {
+        guard owner == pid else { return .unknown }
         return nil
     }
 
-    private func axSelection(pid: pid_t, phrase: Bool, origin: UInt64?, deadline: UInt64, isCurrent: () -> Bool) -> Selection {
+    private func axSelection(pid: pid_t, origin: UInt64?, deadline: UInt64, isCurrent: () -> Bool) -> Selection {
         if IsSecureEventInputEnabled() { return .blocked }
         guard let element = accessibleFocus(pid: pid).0 else { return .unknown }
         if string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return .blocked }
         var owner: pid_t = 0
         let validOwner = AXUIElementGetPid(element, &owner) == .success
-        if let fallback = Self.selectionFallback(owner: validOwner ? owner : nil, pid: pid, caretOnly: phrase) {
+        if let fallback = Self.selectionFallback(owner: validOwner ? owner : nil, pid: pid) {
             return fallback
         }
         // If a text field explicitly reports a collapsed caret there is no need to
         // ask for selected text or send Cmd+C to find out whether there is a selection.
         let range = selectionRange(element)
         if range?.length != 0 {
-            guard !phrase else { return .none }
             var value: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
                   let text = value as? String else { return .unknown }

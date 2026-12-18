@@ -492,10 +492,12 @@ final class SelfTest: NSObject {
             $0.bindings.set(.option, .toggle)
             $0.bindings.set(.p, .phrase)
             $0.autoSwitch = false
+            $0.appVersion += 1
         }
         defer {
             shared.update {
                 $0.bindings = saved.bindings
+                $0.appVersion += 1
                 $0.autoSwitch = saved.autoSwitch
             }
         }
@@ -503,12 +505,20 @@ final class SelfTest: NSObject {
             try type("ghbdtn")
             try optionTap()
         }
-        if !FocusProbe.disabled {
-            try check("⌃⌥P исправляет три последних слова", from: .english, expected: "привет как дела", layout: .russian) {
-                try type("ghbdtn rfr ltkf")
-                try waitText("ghbdtn rfr ltkf")
-                try controlOption(35)
-            }
+        try check("⌃⌥P исправляет три последних слова", from: .english, expected: "привет как дела", layout: .russian) {
+            try type("ghbdtn rfr ltkf")
+            try waitText("ghbdtn rfr ltkf")
+            try controlOption(35)
+        }
+        try check("⌃⌥P после пробела, слова с б и ю", from: .english, expected: "добрый день, юла ", layout: .russian) {
+            try type("lj,hsq ltym? .kf ")
+            try waitText("lj,hsq ltym? .kf ")
+            try controlOption(35)
+        }
+        try check("⌃⌥P не трогает английское слово перед фразой", from: .english, expected: "hello привет как", layout: .russian) {
+            try type("hello ghbdtn rfr")
+            try waitText("hello ghbdtn rfr")
+            try controlOption(35)
         }
     }
 

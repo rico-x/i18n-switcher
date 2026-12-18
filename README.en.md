@@ -30,7 +30,7 @@ To update, quit the app and replace it in Applications. You may need to grant Ac
 
 Use **Клавиши** to assign commands to gestures. A dedicated layout switch bypasses selection and clipboard checks. Single Shift assignments conflict with double Shift. The menu warns before changing them. For other installed layouts, choose a pair and assign the selection command. Its direction follows the active layout. Automatic detection remains limited to English and Russian.
 
-The optional phrase command converts the last two or three words, including existing text. It requires the last word to match recent typing. It is unavailable in the sandbox. The pause menu offers 5, 15 or 60 minutes and resuming when the foreground application changes.
+The optional phrase command converts up to eight words typed last on one layout in the current line, from the keys pressed, right after the last word or after its spaces. It does not read the field, so it works in any app and in the sandbox. A word on another layout, a word with digits or symbols, and an English word that is no Russian word stop it. Pressing it again or double Shift restores the text. The pause menu offers 5, 15 or 60 minutes and resuming when the foreground application changes.
 
 ## Per-app controls
 
@@ -42,7 +42,7 @@ Terminals, code editors, games and remote desktop clients default to manual corr
 
 Typing is processed locally. The app makes no network requests. The Releases menu item opens the project page in your default browser. Updates are manual.
 
-The app can read selected text via Accessibility or temporarily use the clipboard when the selection is unknown. A concurrent clipboard change can interrupt conversion. For word recovery after Right or End and for the optional phrase command, the app requests up to 64 UTF-16 units before the caret and one after it within 15 seconds of typing in the same field. Secure input prevents normal operation.
+The app can read selected text via Accessibility or temporarily use the clipboard when the selection is unknown. A concurrent clipboard change can interrupt conversion. For word recovery after Right or End, the app requests up to 64 UTF-16 units before the caret and one after it within 15 seconds of typing in the same field. Secure input prevents normal operation.
 
 Undone corrections can become plain-text exceptions. Turn off learning and clear the relevant lists to avoid retaining these words. **Настройки и диагностика** contains a diagnostic summary and settings transfer. Exported JSON and automatic backups before import contain exclusions and learned words. Keep them private. Import the backup file shown after import to restore the previous settings.
 

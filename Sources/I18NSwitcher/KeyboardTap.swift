@@ -14,7 +14,6 @@ enum TapNotice: Sendable {
 enum SelectionAction: String, Sendable {
     /// Double Shift: convert between the layouts.
     case pair = "Пара"
-    case phrase = "Фраза"
     case convert = "⇧⇧"
     /// ⌃⌥C: lower → Sentence → UPPER, Caps Lock typing fixed.
     case changeCase = "⌃⌥C"
@@ -326,7 +325,7 @@ final class KeyboardTap: @unchecked Sendable {
             SelfTest.trace.add("tap   key kc=\(keyCode) layout=\(layout.map(String.init) ?? "-") current=\(snapshot.current.map(String.init) ?? "-") word=\(engine.currentWordLength) swallow=\(swallow)")
         }
         if wasEmpty && engine.currentWordLength == 1 &&
-            (snapshot.strictField || snapshot.manualAddressBar || snapshot.bindings.actions.values.contains(.phrase)) {
+            (snapshot.strictField || snapshot.manualAddressBar) {
             probe.ensure(context: engine.contextGeneration, pid: snapshot.frontmostPID)
         }
         if swallow {
@@ -402,10 +401,7 @@ final class KeyboardTap: @unchecked Sendable {
             guard snapshot.manualPair.count == 2 else { return }
             resetContext("ручная пара")
             requestSelection(.pair)
-        case .phrase:
-            guard !FocusProbe.disabled, typedPID == snapshot.frontmostPID, engine.currentWordLength > 0,
-                  monotonicNow() <= engine.caretDeadline else { return }
-            requestSelection(.phrase)
+        case .phrase: fixPhrase(gesture: gesture.title)
         case .toggle, .english, .russian:
             let target = action == .toggle ? snapshot.current.flatMap { engine.counterpart(of: $0) }
                 : snapshot.layouts.firstIndex { $0.language == (action == .english ? .english : .russian) }
@@ -440,6 +436,23 @@ final class KeyboardTap: @unchecked Sendable {
                 if data.manualMisses.count > 10 { data.manualMisses.removeFirst() }
             }
             requestSelection(.convert)
+        }
+    }
+
+    /// "Последние слова": the words typed last, from the buffer; the field is not read.
+    private func fixPhrase(gesture: String) {
+        activeContext = engine.contextGeneration
+        let fixed = engine.fixPhrase(now: monotonicNow(), apply: { self.apply($0, manual: true) })
+        if acceptsTestInput { SelfTest.trace.add("tap   \(gesture) fixPhrase=\(fixed)") }
+        if fixed {
+            metrics.update { $0.manualFixes += 1 }
+        } else {
+            let line = "\(gesture), последние слова: \(engine.diagnosis(now: monotonicNow())), режим \(snapshot.appMode.rawValue)"
+            let pid = snapshot.frontmostPID
+            metrics.update { data in
+                data.manualMisses.append((pid, line))
+                if data.manualMisses.count > 10 { data.manualMisses.removeFirst() }
+            }
         }
     }
 
@@ -482,8 +495,7 @@ final class KeyboardTap: @unchecked Sendable {
         let loop = CFRunLoopGetCurrent()!
         let context = engine.contextGeneration
         let recover = action == .convert && typedPID == snapshot.frontmostPID && engine.mayReadFieldWord(now: monotonicNow())
-        let origin = action == .phrase ? context : (recover ? engine.caretOrigin : nil)
-        probe.readSelection(request, allowClipboard: action != .phrase, origin: origin, deadline: engine.caretDeadline, isCurrent: { [self] in
+        probe.readSelection(request, origin: recover ? engine.caretOrigin : nil, deadline: engine.caretDeadline, isCurrent: { [self] in
             !IsSecureEventInputEnabled() && frontmostPID() == request.pid && request.matches(shared.read())
         }, copyDelivered: { [shared] in
             let current = shared.read().selection
@@ -516,21 +528,10 @@ final class KeyboardTap: @unchecked Sendable {
                                  context: UInt64, action: SelectionAction) {
         refresh()
         // Typing or a click since the request: the user moved on.
-        guard engine.contextGeneration == context, action == .phrase || engine.currentWordLength == 0,
+        guard engine.contextGeneration == context, engine.currentWordLength == 0,
               !snapshot.paused, snapshot.appMode != .off, sequencer.isIdle else { return }
         if acceptsTestInput {
             SelfTest.trace.add("tap   \(action.rawValue) selection=\(text?.debugDescription ?? "nil") clipboard=\(viaClipboard) caret=\(beforeCaret.map { "\($0.count) симв." } ?? "-")")
-        }
-        if action == .phrase {
-            guard let beforeCaret, let current = snapshot.current, let other = engine.counterpart(of: current),
-                  let replacement = engine.phrase(beforeCaret, layout: current, now: monotonicNow()) else { return }
-            activeContext = context
-            if apply(Replacement(remove: replacement.count, text: replacement, boundary: nil, switchTo: other),
-                     manual: true) {
-                engine.resetContext("исправлена фраза", now: monotonicNow())
-                metrics.update { $0.manualFixes += 1 }
-            }
-            return
         }
         if action == .pair {
             guard let text, let source = snapshot.current, snapshot.layouts.indices.contains(source),
@@ -793,6 +794,7 @@ final class KeyboardTap: @unchecked Sendable {
             appVersion = state.appVersion
             ownSwitch = nil
             resetContext("другое приложение", focusChanged: true)
+            engine.keepsPhrase = state.bindings.actions.values.contains(.phrase)
         }
         if state.exceptionsVersion != exceptionsVersion {
             exceptionsVersion = state.exceptionsVersion

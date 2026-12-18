@@ -161,7 +161,7 @@ final class Metrics: @unchecked Sendable {
         lines.append(foreign)
         if !data.manualMisses.isEmpty {
             lines.append("")
-            lines.append("⇧⇧ или ⌥ без слова для исправления (приложение, состояние буфера):")
+            lines.append("Ручные команды без слова для исправления (приложение, состояние буфера):")
             lines.append(contentsOf: data.manualMisses.map { "  \(Self.name($0.0, data.appNames)): \($0.1)" })
         }
         if !data.layoutIncidents.isEmpty {

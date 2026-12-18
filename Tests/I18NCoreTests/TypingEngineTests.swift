@@ -64,6 +64,17 @@ struct TypingEngineTests {
             return done
         }
 
+        mutating func phrase() -> Bool {
+            clock += 300_000_000
+            let recorder = self.recorder
+            let done = engine.fixPhrase(now: clock) { replacement in
+                recorder.applied.append(replacement)
+                return recorder.accept
+            }
+            if done, let target = recorder.applied.last?.switchTo { layout = target }
+            return done
+        }
+
         /// A key typed, then Right arrow: the buffer is empty, the field may be read.
         mutating func typedThenRightArrow() {
             press(0)
@@ -170,15 +181,120 @@ struct TypingEngineTests {
         #expect(!h.engine.mayReadFieldWord(now: h.clock))
     }
 
-    @Test func phraseNeedsCompleteRecentWords() {
+    /// "Последние слова" in an app without automatic correction (Sublime Text, iTerm2).
+    static func phrase(_ typed: String, autoSwitch: Bool = false) -> (Bool, Replacement?) {
+        var h = Harness()
+        h.engine.autoSwitch = autoSwitch
+        h.engine.keepsPhrase = true
+        h.type(typed)
+        let done = h.phrase()
+        return (done, done ? h.recorder.applied.last : nil)
+    }
+
+    @Test func phraseConvertsTheWordsTypedLast() {
+        let (done, replacement) = Self.phrase("ghbdtn rfr ltkf")
+        #expect(done)
+        #expect(replacement == Replacement(remove: 15, text: "привет как дела", boundary: nil, switchTo: Self.ru))
+    }
+
+    @Test func phraseWorksAfterTheSpacesAndOnPunctuationKeys() {
+        #expect(Self.phrase("ghbdtn rfr ltkf ").1?.text == "привет как дела ")
+        #expect(Self.phrase("ghbdtn rfr ltkf ").1?.remove == 16)
+        #expect(Self.phrase("lj,hsq ltym  ").1?.text == "добрый день  ")
+        #expect(Self.phrase("lj,hsq ltym? .kf ").1?.text == "добрый день, юла ")
+        #expect(Self.phrase("{jhjij? xnj 'nj").1?.text == "Хорошо, что это")
+    }
+
+    @Test func phraseStopsAtWordsTypedOnPurpose() {
+        #expect(Self.phrase("ok ghbdtn rfr").1?.text == "привет как")
+        #expect(Self.phrase("hello ghbdtn rfr").1?.text == "привет как")
+        #expect(Self.phrase("z d ujhjl").1?.text == "я в город")
+        #expect(Self.phrase("git commit -m ghbdtn rfr").1?.text == "привет как")
+        #expect(Self.phrase("hello").1?.text == "руддщ")
+        let words = (1...10).map { _ in "rfr" }.joined(separator: " ")
+        #expect(Self.phrase(words).1?.remove == TypingEngine.phraseWords * 4 - 1)
+    }
+
+    @Test func phraseStopsAtAnotherLayoutLineOrBackspaceOverTheSpace() {
+        var h = Harness()
+        h.engine.autoSwitch = false
+        h.engine.keepsPhrase = true
+        h.type("ghbdtn ")
+        h.layout = Self.ru
+        h.type("как ")
+        h.layout = Self.us
+        h.type("ltkf")
+        let done1 = h.phrase()
+        #expect(done1)
+        #expect(h.recorder.applied.last?.text == "дела")
+        #expect(Self.phrase("ghbdtn\nrfr").1?.text == "как")
+
+        var back = Harness()
+        back.engine.autoSwitch = false
+        back.engine.keepsPhrase = true
+        back.type("ghbdtn rfr")
+        for _ in 0..<4 { back.press(MacKey.delete) }
+        back.type("q")
+        let done2 = back.phrase()
+        #expect(done2)
+        #expect(back.recorder.applied.last?.remove == 1)
+    }
+
+    @Test func phraseSkipsWordsCorrectedAutomatically() {
+        var h = Harness()
+        h.engine.keepsPhrase = true
+        h.type("ghbdtn ")
+        #expect(h.layout == Self.ru)
+        h.layout = Self.us
+        h.type("ltkf")
+        let done3 = h.phrase()
+        #expect(done3)
+        #expect(h.recorder.applied.last?.text == "дела")
+    }
+
+    @Test func phraseConvertsBackAndUndoes() {
+        var h = Harness()
+        h.engine.autoSwitch = false
+        h.engine.keepsPhrase = true
+        h.type("ghbdtn rfr ltkf")
+        let done4 = h.phrase()
+        #expect(done4)
+        let done5 = h.phrase()
+        #expect(done5)
+        #expect(h.recorder.applied.last == Replacement(remove: 15, text: "ghbdtn rfr ltkf", boundary: nil, switchTo: Self.us))
+        let done6 = h.phrase()
+        #expect(done6)
+        let done7 = h.doubleShift()
+        #expect(done7)
+        #expect(h.recorder.applied.last == Replacement(remove: 15, text: "ghbdtn rfr ltkf", boundary: nil, switchTo: Self.us))
+        let done8 = h.phrase()
+        #expect(done8)
+        #expect(h.recorder.applied.last?.text == "привет как дела")
+    }
+
+    @Test func phraseKeepsNoWordsWhenNoGestureRunsIt() {
         var h = Harness()
         h.engine.autoSwitch = false
         h.type("ghbdtn rfr ltkf")
-        #expect(h.engine.phrase("ghbdtn rfr ltkf", layout: 0, now: h.clock) == "привет как дела")
-        #expect(h.engine.phrase("more ghbdtn rfr ltkf", layout: 0, now: h.clock) == "привет как дела")
-        #expect(h.engine.phrase("ghbdtn rfr other", layout: 0, now: h.clock) == nil)
-        #expect(h.engine.phrase("ghbdtn -- rfr\nltkf", layout: 0, now: h.clock) == nil)
-        #expect(h.engine.phrase("rfr ltkf", layout: 0, now: h.clock + TypingEngine.lifetime + 1) == nil)
+        let done = h.phrase()
+        #expect(done)
+        #expect(h.recorder.applied.last?.text == "дела")
+    }
+
+    @Test func phraseNeedsRecentTyping() {
+        var h = Harness()
+        h.engine.autoSwitch = false
+        h.engine.keepsPhrase = true
+        let done9 = h.phrase()
+        #expect(!done9)
+        h.type("ghbdtn rfr")
+        h.clock += TypingEngine.lifetime + 1
+        let done10 = h.phrase()
+        #expect(!done10)
+        h.type("ltkf")
+        h.press(MacKey.leftArrow)
+        let done11 = h.phrase()
+        #expect(!done11)
     }
 
     @Test func staleCaretDoesNotAuthorizeAnotherField() {
