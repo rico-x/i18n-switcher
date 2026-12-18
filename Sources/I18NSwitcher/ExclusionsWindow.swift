@@ -16,9 +16,14 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: Exclusions.changed, object: nil)
     }
 
-    func show() {
+    func prepare() -> NSView {
         if window == nil { build() }
         reload()
+        return window!.contentView!
+    }
+
+    func show() {
+        _ = prepare()
         if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
         window?.makeKeyAndOrderFront(nil)
     }
@@ -35,22 +40,21 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         let content = window.contentView!
 
         let hint = NSTextField(wrappingLabelWithString:
-            "Режим для приложения. «Только ручное исправление» сохраняет доступ к жестам. " +
-            "«Исправлять» — «Только на границе слова»: здесь слово исправляется после пробела или Enter, даже если " +
-            "включено «Не дожидаясь пробела». «Кодами клавиш» — текст набирается нажатиями, как с клавиатуры: " +
-            "для удалённых рабочих столов, виртуальных машин и игр. Приложения не из списка работают полностью.")
-        hint.frame = NSRect(x: 20, y: 380, width: 860, height: 48)
+            "В ручном режиме работают только жесты. На границе слова замена происходит после пробела или Enter. " +
+            "Для удалённых рабочих столов и виртуальных машин можно включить ввод кодами клавиш. " +
+            "Приложения вне списка работают полностью.")
+        hint.frame = NSRect(x: 20, y: 370, width: 860, height: 60)
         hint.autoresizingMask = [.width, .minYMargin]
         hint.textColor = .secondaryLabelColor
         content.addSubview(hint)
 
-        let scroll = NSScrollView(frame: NSRect(x: 20, y: 92, width: 860, height: 280))
+        let scroll = NSScrollView(frame: NSRect(x: 20, y: 92, width: 860, height: 270))
         scroll.autoresizingMask = [.width, .height]
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         let appColumn = NSTableColumn(identifier: .init("app"))
         appColumn.title = "Приложение"
-        appColumn.width = 300
+        appColumn.width = 250
         let modeColumn = NSTableColumn(identifier: .init("mode"))
         modeColumn.title = "Режим"
         modeColumn.width = 230
@@ -59,7 +63,7 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
         timingColumn.width = 190
         let keycodeColumn = NSTableColumn(identifier: .init("keycode"))
         keycodeColumn.title = "Кодами клавиш"
-        keycodeColumn.width = 100
+        keycodeColumn.width = 130
         table.addTableColumn(appColumn)
         table.addTableColumn(modeColumn)
         table.addTableColumn(timingColumn)
@@ -156,15 +160,15 @@ final class ExclusionsWindow: NSObject, NSTableViewDataSource, NSTableViewDelega
             return popup
         }
         let info = Exclusions.display(key)
-        let cell = NSTableCellView(frame: NSRect(x: 0, y: 0, width: 300, height: 30))
+        let cell = NSTableCellView(frame: NSRect(x: 0, y: 0, width: 250, height: 30))
         let image = NSImageView(frame: NSRect(x: 2, y: 4, width: 22, height: 22))
         image.image = info.icon
         let name = NSTextField(labelWithString: info.name)
-        name.frame = NSRect(x: 30, y: 13, width: 266, height: 16)
+        name.frame = NSRect(x: 30, y: 13, width: 216, height: 16)
         name.autoresizingMask = [.width]
         name.lineBreakMode = .byTruncatingTail
         let detail = NSTextField(labelWithString: info.detail)
-        detail.frame = NSRect(x: 30, y: 1, width: 266, height: 13)
+        detail.frame = NSRect(x: 30, y: 1, width: 216, height: 13)
         detail.autoresizingMask = [.width]
         detail.font = .systemFont(ofSize: 10)
         detail.textColor = .secondaryLabelColor

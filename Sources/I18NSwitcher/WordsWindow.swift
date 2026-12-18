@@ -20,13 +20,18 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
 
     private var list = WordList()
 
-    func show(scope: String = "") {
+    func prepare(scope: String = "") -> NSView {
         if scope != list.scope { field.stringValue = "" }
         list = WordList(scope: scope)
         if window == nil { build() }
         window?.title = scope.isEmpty ? "Слова для всех приложений" : "Слова — " + String(scope.dropFirst(scope.hasPrefix("app.") ? 4 : 6))
         learnBox.isHidden = !scope.isEmpty
         reload()
+        return window!.contentView!
+    }
+
+    func show(scope: String = "") {
+        _ = prepare(scope: scope)
         if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(field)
