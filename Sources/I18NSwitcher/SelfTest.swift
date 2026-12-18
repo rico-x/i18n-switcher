@@ -256,6 +256,25 @@ final class SelfTest: NSObject {
         try check("⇧⇧ без слова переключает раскладку", from: .english, expected: "", layout: .russian) {
             try doubleShift()
         }
+        if FocusProbe.disabled {
+            lines.append("—    ⇧⇧ после стрелки: в песочнице текст поля не читается, сценарии пропущены")
+        } else {
+            // The arrow drops the word buffer; ⇧⇧ reads the word before the caret from the field.
+            try check("⇧⇧ после стрелки меняет слово перед курсором", from: .russian, expected: "ozon.ru", layout: .english) {
+                try type("щящ")
+                try waitText("щящ")
+                try press(124)
+                try doubleShift()
+                try waitText("ozo")
+                try type("n.ru")
+            }
+            try check("⇧⇧ после стрелки внутрь слова только переключает", from: .english, expected: "ghbdtn", layout: .russian) {
+                try type("ghbdtn")
+                try waitText("ghbdtn")
+                try press(123)
+                try doubleShift()
+            }
+        }
         try check("⇧⇧ меняет выделенный текст", from: .english, expected: "привет мир", layout: .russian) {
             try select("ghbdtn vbh")
             try doubleShift()

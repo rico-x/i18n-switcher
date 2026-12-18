@@ -64,6 +64,12 @@ struct BundledDictionaryTests {
         ("vbht.", .english, "мире."),
         ("ljhjub.", .english, "дороги."),
         ("cenm.", .english, "сутью"),
+        // Addresses and file names typed on the Russian layout.
+        ("ьщыюкг", .russian, "mos.ru"),
+        ("нфтвучюкг", .russian, "yandex.ru"),
+        ("цццюу1юкг", .russian, "www.e1.ru"),
+        ("кузщкеюзва", .russian, "report.pdf"),
+        ("Пщщпдуюсщь", .russian, "Google.com"),
     ])
     func corrects(_ typed: String, _ language: Language, _ expected: String) {
         #expect(token(typed, language) == expected)
@@ -81,7 +87,9 @@ struct BundledDictionaryTests {
 
     /// Correct words that collide with a word of the other language stay as typed.
     @Test(arguments: [("руку", Language.russian), ("рук", .russian), ("csh", .english), ("kubectl", .english),
-                      ("the", .english), ("Windows", .english)])
+                      ("the", .english), ("Windows", .english),
+                      // "ю" inside a word: "pl.c", "k.rc", "rf.ne" are no addresses.
+                      ("плюс", .russian), ("люкс", .russian), ("каюту", .russian), ("mos.ru", .english)])
     func preserves(_ typed: String, _ language: Language) {
         #expect(token(typed, language) == nil)
     }

@@ -18,6 +18,8 @@ final class Metrics: @unchecked Sendable {
         var manualFixes = 0
         var manualSwitches = 0
         var selectionFixes = 0
+        /// ⇧⇧ or ⌥ converted the word before the caret, read from the field.
+        var caretFixes = 0
         /// ⌃⌥C and ⌃⌥T applied to a selection.
         var caseChanges = 0
         var transliterations = 0
@@ -127,7 +129,7 @@ final class Metrics: @unchecked Sendable {
         }
         lines.append("Обработчик с отправкой замены или повтора: \(summary(data.postingCallbacks))")
         lines.append("Автоисправлений: \(data.corrections), ⇧⇧: исправлений \(data.manualFixes), " +
-                     "выделений \(data.selectionFixes) (через буфер обмена \(data.selectionViaClipboard)), переключений раскладки \(data.manualSwitches); регистр \(data.caseChanges), транслит \(data.transliterations)")
+                     "выделений \(data.selectionFixes) (через буфер обмена \(data.selectionViaClipboard)), слов перед курсором из поля \(data.caretFixes), переключений раскладки \(data.manualSwitches); регистр \(data.caseChanges), транслит \(data.transliterations)")
         lines.append("Не исправлено (поле не подтверждено): \(data.blockedByField)")
         lines.append("Задержано нажатий на время замены: \(data.heldKeys), повторов без символа раскладки: \(data.replayLayoutMisses), " +
                      "нажатий в старой раскладке сразу после переключения (исправлены): \(data.rewrittenKeys)")

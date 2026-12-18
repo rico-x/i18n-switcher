@@ -49,6 +49,8 @@ final class KeyboardTap: @unchecked Sendable {
     private var layoutsVersion = -1
     private var appVersion = -1
     private var activeContext: UInt64 = 0
+    /// The app the last character key went to: double Shift reads the word before the caret only there.
+    private var typedPID: pid_t = 0
     private var swallowKeyUp: UInt16?
     /// The key down being processed, with its arrival number; nil outside `process`.
     private var currentKey: HeldKey?
@@ -310,6 +312,7 @@ final class KeyboardTap: @unchecked Sendable {
         let length = engine.currentWordLength, finished = engine.wordsFinished
         activeContext = engine.contextGeneration
         let swallow = engine.keyDown(info, layout: layout) { self.apply($0) }
+        if !info.shortcutModifier && !MacKey.isNavigation(keyCode) { typedPID = snapshot.frontmostPID }
         noteLayoutEvent(LayoutEvent(kind: .key, time: info.timestamp, layout: layout ?? -1, other: current ?? -1,
                                     resolve: lastResolve, count: engine.currentWordLength,
                                     flag: keyCode == MacKey.space ? 1 : keyCode == MacKey.returnKey ? 2
@@ -443,22 +446,32 @@ final class KeyboardTap: @unchecked Sendable {
                 let state = self.shared.read()
                 guard state.selection?.serial == request.serial else { return }
                 self.cancelSelection()
-                guard request.matches(state), case .selection(let text) = result else { return }
-                self.finishSelection(text, viaClipboard: viaClipboard, context: context, action: action)
+                guard request.matches(state) else { return }
+                switch result {
+                case .selection(let text):
+                    self.finishSelection(text, viaClipboard: viaClipboard, context: context, action: action)
+                case .beforeCaret(let before):
+                    self.finishSelection(nil, beforeCaret: before, viaClipboard: false, context: context, action: action)
+                case .cancelled:
+                    return
+                }
             }
             CFRunLoopWakeUp(loop)
         }
     }
 
     /// Converts the selection and selects the result again, so another press converts it back
-    /// (or, for the case, on to the next one). Without a selection, ⇧⇧ switches the layout.
-    private func finishSelection(_ text: String?, viaClipboard: Bool, context: UInt64, action: SelectionAction) {
+    /// (or, for the case, on to the next one). Without a selection, ⇧⇧ converts the word before the
+    /// caret if only Right arrow or End dropped the buffer (`mayReadFieldWord`), otherwise switches
+    /// the layout.
+    private func finishSelection(_ text: String?, beforeCaret: String? = nil, viaClipboard: Bool,
+                                 context: UInt64, action: SelectionAction) {
         refresh()
         // Typing or a click since the request: the user moved on.
         guard engine.contextGeneration == context, engine.currentWordLength == 0,
               !snapshot.paused, snapshot.appMode != .off, sequencer.isIdle else { return }
         if acceptsTestInput {
-            SelfTest.trace.add("tap   \(action.rawValue) selection=\(text?.debugDescription ?? "nil") clipboard=\(viaClipboard)")
+            SelfTest.trace.add("tap   \(action.rawValue) selection=\(text?.debugDescription ?? "nil") clipboard=\(viaClipboard) caret=\(beforeCaret.map { "\($0.count) симв." } ?? "-")")
         }
         if action != .convert {
             guard let text else { return }
@@ -500,6 +513,16 @@ final class KeyboardTap: @unchecked Sendable {
                     }
                     return
                 }
+            }
+        }
+        if text == nil, let beforeCaret, typedPID == snapshot.frontmostPID, engine.mayReadFieldWord(now: monotonicNow()) {
+            activeContext = engine.contextGeneration
+            if engine.fixText(beforeCaret, current: current, now: monotonicNow(), apply: { self.apply($0, manual: true) }) {
+                metrics.update {
+                    $0.manualFixes += 1
+                    $0.caretFixes += 1
+                }
+                return
             }
         }
         switchLayout(to: other)

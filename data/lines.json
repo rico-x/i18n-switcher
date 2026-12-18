@@ -49,6 +49,8 @@
     {"id": "yaml", "class": "technical", "start": "en", "keys": "image: nginx:1.27\n", "expect": "image: nginx:1.27\n", "layout": "en"},
     {"id": "home", "class": "technical", "start": "en", "keys": "~/.ssh/config ", "expect": "~/.ssh/config ", "layout": "en"},
     {"id": "flag", "class": "technical", "start": "en", "keys": "--dry-run ", "expect": "--dry-run ", "layout": "en"},
+    {"id": "address-on-russian", "class": "technical", "start": "ru", "keys": "ьщыюкг\n", "expect": "mos.ru\n", "layout": "en", "note": "an address typed on the Russian layout, as in a browser address bar: \"ю\" is the period key"},
+    {"id": "file-name-on-russian", "class": "technical", "start": "ru", "keys": "кузщкеюзва ", "expect": "report.pdf ", "layout": "en"},
     {"id": "kubectl-namespace", "class": "sre", "start": "en", "keys": "kubectl -n ns get svc ", "expect": "kubectl -n ns get svc ", "layout": "en", "note": "ns is how ты is typed on the US layout; after an option an English token is its argument"},
     {"id": "option-argument", "class": "sre", "start": "en", "keys": "ls -l ghbdtn ", "expect": "ls -l ghbdtn ", "layout": "en", "note": "an English token right after -x or --name stays"},
     {"id": "long-option-argument", "class": "sre", "start": "en", "keys": "kubectl get pods --namespace ns ", "expect": "kubectl get pods --namespace ns ", "layout": "en"},

@@ -8,6 +8,8 @@ public enum MacKey {
     public static let capsLock: UInt16 = 57
     public static let keypadEnter: UInt16 = 76
     public static let leftArrow: UInt16 = 123
+    public static let rightArrow: UInt16 = 124
+    public static let end: UInt16 = 119
     /// Letter keys by position (ANSI): the same on every layout.
     public static let c: UInt16 = 8
     public static let t: UInt16 = 17
@@ -133,6 +135,9 @@ public struct TypingEngine: Sendable {
     private var rejected: String?
     /// The word in the buffer was converted or restored by hand: auto-correction leaves it alone.
     private var manualWord = false
+    /// The buffer was last dropped by Right arrow or End: the caret stayed in the field, after the
+    /// text just typed.
+    private var droppedByCaretKey = false
     /// The current word was switched to the other layout in the middle: from which layout, and the
     /// one-letter word converted with it.
     private struct MidSwitch: Sendable {
@@ -236,8 +241,10 @@ public struct TypingEngine: Sendable {
         if event.shortcutModifier || MacKey.isNavigation(code) {
             resetContext(event.shortcutModifier ? "сочетание клавиш (kc \(code))" : "клавиша навигации (kc \(code))",
                          now: event.timestamp)
+            droppedByCaretKey = !event.shortcutModifier && (code == MacKey.rightArrow || code == MacKey.end)
             return false
         }
+        droppedByCaretKey = false
         if lastInput != 0 && event.timestamp &- lastInput > Self.lifetime {
             resetText("пауза дольше 15 с", now: event.timestamp)
         }
@@ -420,6 +427,68 @@ public struct TypingEngine: Sendable {
         undo = Edit(before: source, after: converted, word: source, strokes: recent.strokes, layout: recent.layout,
                     suffix: recent.suffix, automatic: false)
         return true
+    }
+
+    /// Only Right arrow or End dropped the buffer, within its lifetime: the word before the caret
+    /// is most likely the one just typed, and double Shift may read it from the field. After a
+    /// click, Tab, the Left arrow (into the word or before it) or another app it is not.
+    public func mayReadFieldWord(now: UInt64) -> Bool {
+        droppedByCaretKey && lastInput != 0 && now &- lastInput <= Self.lifetime
+    }
+
+    /// Double Shift with nothing in the buffer: converts the word that ends at the caret, given the
+    /// field's text before it ("щящ", "→", ⇧⇧ is "ozo"), if `mayReadFieldWord`.
+    /// The word may be followed by one space. It is read on the layout whose language its letters
+    /// are, without letters on `current`; every character must be a key of that layout.
+    public mutating func fixText(_ before: String, current: Int?, now: UInt64,
+                                 apply: (Replacement) -> Bool) -> Bool {
+        guard mayReadFieldWord(now: now) else { return false }
+        var scalars = Array(before.unicodeScalars)
+        var suffix = ""
+        if scalars.last == " " {
+            suffix = " "
+            scalars.removeLast()
+        }
+        var start = scalars.endIndex
+        while start > scalars.startIndex && !scalars[start - 1].properties.isWhitespace { start -= 1 }
+        let word = scalars[start...]
+        guard !word.isEmpty, word.count <= Detector.maximumWordLength else { return false }
+
+        let letter = word.first { $0.properties.isAlphabetic }
+        var order = Array(layouts.indices)
+        if let current, let index = order.firstIndex(of: current) { order.swapAt(0, index) }
+        for index in order {
+            let layout = layouts[index]
+            if let letter {
+                guard layout.language?.isLetter(letter) == true else { continue }
+            } else if index != current {
+                continue
+            }
+            var strokes: [KeyStroke] = []
+            for scalar in word {
+                guard let stroke = layout.stroke(for: scalar) ?? layout.deadStroke(for: scalar) else { break }
+                strokes.append(stroke)
+            }
+            guard strokes.count == word.count else { continue }
+            let recent = Recent(strokes: strokes, layout: index, suffix: suffix,
+                                symbols: containsSymbols(strokes, layout: index))
+            // The keys must give back what the field shows.
+            guard let rendered = render(recent), rendered.source.elementsEqual(word) else { continue }
+            let source = String(scalars: rendered.source)
+            let converted = detector.convertToken(source: rendered.source, from: rendered.from,
+                                                  target: rendered.target, to: rendered.to)
+            guard converted != source,
+                  apply(Replacement(remove: strokes.count + suffix.count, text: converted + suffix, boundary: nil,
+                                    switchTo: rendered.targetLayout)) else { return false }
+            resetText("исправлено ⇧⇧ по тексту поля", now: now)
+            lastInput = now
+            keep(Recent(strokes: strokes, layout: rendered.targetLayout, suffix: suffix,
+                        symbols: containsSymbols(strokes, layout: rendered.targetLayout)))
+            undo = Edit(before: source, after: converted, word: source, strokes: strokes, layout: index,
+                        suffix: suffix, automatic: false)
+            return true
+        }
+        return false
     }
 
     /// Puts a word converted by hand back into the buffer, in the layout it now shows: as the
@@ -685,6 +754,7 @@ public struct TypingEngine: Sendable {
         lastClear = reason
         lastClearAt = now
         manualWord = false
+        droppedByCaretKey = false
         midSwitch = nil
         midWordClosed = false
         strokes.removeAll(keepingCapacity: true)

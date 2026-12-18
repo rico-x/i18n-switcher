@@ -63,6 +63,107 @@ struct TypingEngineTests {
             if done, let target = recorder.applied.last?.switchTo { layout = target }
             return done
         }
+
+        /// A key typed, then Right arrow: the buffer is empty, the field may be read.
+        mutating func typedThenRightArrow() {
+            press(0)
+            press(MacKey.rightArrow)
+        }
+
+        /// Double Shift with an empty buffer: the platform read `before` from the field.
+        mutating func doubleShift(fieldText before: String) -> Bool {
+            clock += 300_000_000
+            let recorder = self.recorder
+            let done = engine.fixText(before, current: layout, now: clock) { replacement in
+                recorder.applied.append(replacement)
+                return recorder.accept
+            }
+            if done, let target = recorder.applied.last?.switchTo { layout = target }
+            return done
+        }
+    }
+
+    // MARK: Double Shift on the word read from the field
+
+    /// An arrow key dropped the buffer: double Shift converts the word before the caret, the
+    /// layout follows, and the keys typed next continue the converted word.
+    @Test func doubleShiftConvertsTheWordBeforeTheCaret() {
+        var h = Harness()
+        h.layout = Self.ru
+        h.type("щящ")
+        h.press(MacKey.rightArrow)
+        let buffered = h.doubleShift()
+        #expect(!buffered)
+        let converted = h.doubleShift(fieldText: "щящ")
+        #expect(converted)
+        #expect(h.recorder.applied == [Replacement(remove: 3, text: "ozo", boundary: nil, switchTo: Self.us)])
+        #expect(h.layout == Self.us)
+        // The converted word is the user's: typing on finishes it without auto-correction.
+        h.type("n ")
+        #expect(h.recorder.applied.count == 1)
+    }
+
+    /// Double Shift right after reads the buffer again and restores the word.
+    @Test func doubleShiftAfterTheFieldWordRestoresIt() {
+        var h = Harness()
+        h.typedThenRightArrow()
+        let converted = h.doubleShift(fieldText: "ghbdtn ")
+        #expect(converted)
+        #expect(h.recorder.applied == [Replacement(remove: 7, text: "привет ", boundary: nil, switchTo: Self.ru)])
+        let restored = h.doubleShift()
+        #expect(restored)
+        #expect(h.recorder.applied.last == Replacement(remove: 7, text: "ghbdtn ", boundary: nil, switchTo: Self.us))
+    }
+
+    /// The letters choose the layout, not the active one; the last word only; an address converts
+    /// whole.
+    @Test(arguments: [
+        ("привет ghbdtn", TypingEngineTests.ru, 6, "привет"),
+        ("щящтюкг", TypingEngineTests.us, 7, "ozon.ru"),
+        ("Ghbdtn", TypingEngineTests.ru, 6, "Привет"),
+        ("руддщ", TypingEngineTests.us, 5, "hello"),
+    ])
+    func fieldWordIsReadOnItsLettersLayout(_ before: String, _ current: Int, _ remove: Int, _ text: String) {
+        var h = Harness()
+        h.layout = current
+        h.typedThenRightArrow()
+        let converted = h.doubleShift(fieldText: before)
+        #expect(converted)
+        #expect(h.recorder.applied.first?.remove == remove && h.recorder.applied.first?.text == text)
+    }
+
+    /// Nothing to convert: a character of no layout, an empty word, two spaces, digits only.
+    @Test(arguments: ["", " ", "ghbdtn  ", "hello\u{301}", "ghb😀", "12345", "abc\n"])
+    func fieldWordNeedsKeysOfOneLayout(_ before: String) {
+        var h = Harness()
+        h.typedThenRightArrow()
+        let converted = h.doubleShift(fieldText: before)
+        #expect(!converted)
+    }
+
+    /// Only Right arrow or End after typing: Left arrow goes into the word or before it, Tab and a
+    /// click to another field, and a key typed since or the lifetime over leave nothing to read.
+    @Test(arguments: [
+        ([MacKey.rightArrow], true), ([MacKey.end], true), ([MacKey.leftArrow], false), ([MacKey.tab], false),
+        ([125], false), ([MacKey.rightArrow, MacKey.space], false), ([MacKey.leftArrow, MacKey.rightArrow], true),
+    ] as [([UInt16], Bool)])
+    func fieldWordNeedsRightArrowOrEnd(_ keys: [UInt16], _ readable: Bool) {
+        var h = Harness()
+        h.type("g")
+        for key in keys { h.press(key) }
+        #expect(h.engine.mayReadFieldWord(now: h.clock) == readable)
+    }
+
+    @Test func fieldWordIsNotReadAfterAClickOrTheLifetime() {
+        var h = Harness()
+        #expect(!h.engine.mayReadFieldWord(now: h.clock))
+        h.press(MacKey.rightArrow)
+        #expect(!h.engine.mayReadFieldWord(now: h.clock))
+        h.typedThenRightArrow()
+        #expect(h.engine.mayReadFieldWord(now: h.clock))
+        #expect(!h.engine.mayReadFieldWord(now: h.clock + TypingEngine.lifetime + 1))
+        h.engine.resetContext("щелчок мыши", now: h.clock)
+        #expect(!h.engine.mayReadFieldWord(now: h.clock))
     }
 
     @Test func correctsOnSpaceAndSwitchesLayout() {

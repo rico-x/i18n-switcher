@@ -162,6 +162,12 @@ public struct Detector: Sendable {
         if sourceLexicon.contains(String(scalars: source[..<stemEnd]).lowercased()) {
             return nil
         }
+        // An address or a file name typed on the Russian layout, where "ю" is on the period key:
+        // "ьщыюкг" is "mos.ru", "кузщкеюзва" is "report.pdf". No word of the dictionary has it.
+        if from == .russian && to == .english {
+            let end = Self.trailingPunctuationStart(target)
+            if end > 0 && Self.isDottedAddress(target[..<end]) { return String(scalars: target) }
+        }
 
         var fallback: String?
         let targetLexicon = model(to).lexicon
@@ -317,6 +323,18 @@ public struct Detector: Sendable {
         // "vfybr.he" is "маникюру".
         guard let lastDot = stem.lastIndex(of: "."), lastDot > stem.startIndex, lastDot < stem.endIndex - 1 else { return false }
         return Self.dottedSuffixes.contains(String(scalars: stem[(lastDot + 1)...]).lowercased())
+    }
+
+    /// "mos.ru", "www.e1.ru", "report.pdf": labels of Latin letters, digits and hyphens, the first
+    /// with two letters at least, the last a domain or file suffix of `dottedSuffixes`.
+    static func isDottedAddress(_ token: ArraySlice<Unicode.Scalar>) -> Bool {
+        let labels = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, let first = labels.first, let last = labels.last,
+              first.filter({ Language.english.isLetter($0) }).count >= 2,
+              dottedSuffixes.contains(String(scalars: last).lowercased()) else { return false }
+        return labels.allSatisfy { label in
+            !label.isEmpty && label.allSatisfy { Language.english.isLetter($0) || ("0"..."9").contains($0) || $0 == "-" }
+        }
     }
 
     /// Manual conversion: the correction if there is one, otherwise the stem converted as is.

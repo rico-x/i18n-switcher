@@ -4,6 +4,8 @@ import AppKit
 enum SelectionResult: Sendable, Equatable {
     case cancelled
     case selection(String?)
+    /// Nothing selected; the field's text before the caret, read through Accessibility.
+    case beforeCaret(String)
 }
 
 enum Clipboard {

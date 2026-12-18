@@ -108,6 +108,8 @@ final class FocusProbe: @unchecked Sendable {
     private enum Selection {
         case text(String)
         case none
+        /// Nothing selected; the text before the caret.
+        case caret(String)
         case blocked
         /// The app does not tell (Sublime Text: focus on the window, no AXSelectedText).
         case unknown
@@ -130,6 +132,7 @@ final class FocusProbe: @unchecked Sendable {
             switch Self.forceClipboard || Self.disabled ? .unknown : axSelection(pid: request.pid) {
             case .text(let text): result = .selection(text)
             case .none: result = .selection(nil)
+            case .caret(let text): result = .beforeCaret(text)
             case .blocked: result = .cancelled
             case .unknown:
                 viaClipboard = true
@@ -162,7 +165,49 @@ final class FocusProbe: @unchecked Sendable {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
               let text = value as? String else { return .unknown }
-        return text.isEmpty || text.count > 4096 ? .none : .text(text)
+        if text.isEmpty { return textBeforeCaret(element).map(Selection.caret) ?? .none }
+        return text.count > 4096 ? .none : .text(text)
+    }
+
+    /// UTF-16 units read before the caret: more than the longest word.
+    private static let caretContext = 64
+
+    /// The text before a collapsed caret, for double Shift after the word buffer was dropped; nil
+    /// if the caret is inside a word (the Left arrow went back into it), which Backspace alone
+    /// cannot replace. The range is asked for first; a field that does not answer gives its whole
+    /// value, if short.
+    private func textBeforeCaret(_ element: AXUIElement) -> String? {
+        var rangeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,
+              let rangeValue, CFGetTypeID(rangeValue) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(rangeValue as! AXValue, .cfRange, &range), range.length == 0, range.location > 0 else {
+            return nil
+        }
+        let start = max(0, range.location - Self.caretContext)
+        if let before = string(element, forRange: CFRange(location: start, length: range.location - start)), !before.isEmpty {
+            let after = string(element, forRange: CFRange(location: range.location, length: 1))
+            return Self.endsWord(after) ? before : nil
+        }
+        guard let whole = string(element, kAXValueAttribute).map({ $0 as NSString }),
+              whole.length >= range.location, whole.length <= 100_000 else { return nil }
+        let after = whole.length > range.location ? whole.substring(with: NSRange(location: range.location, length: 1)) : nil
+        return Self.endsWord(after) ? whole.substring(with: NSRange(location: start, length: range.location - start)) : nil
+    }
+
+    /// What follows the caret leaves the word before it whole: nothing, a space or a line break.
+    private static func endsWord(_ after: String?) -> Bool {
+        guard let scalar = after?.unicodeScalars.first else { return true }
+        return scalar.properties.isWhitespace
+    }
+
+    private func string(_ element: AXUIElement, forRange range: CFRange) -> String? {
+        var range = range
+        guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
+        var text: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element, kAXStringForRangeParameterizedAttribute as CFString,
+                                                         parameter, &text) == .success else { return nil }
+        return text as? String
     }
 
     /// Focused element; Electron and Chromium build their tree only for assistive clients that
