@@ -632,8 +632,11 @@ public struct TypingEngine: Sendable {
         guard let recent else { return false }
         guard autoSwitch else { lastOutcome = "оставлено: автоисправление выключено"; return false }
         guard !manual else { lastOutcome = "оставлено: слово возвращено ⇧⇧"; return false }
-        guard !recent.symbols else { lastOutcome = "оставлено: со знаками, только ⇧⇧"; return false }
         guard let rendered = render(recent) else { lastOutcome = "оставлено: нет пары в другой раскладке"; return false }
+        if recent.symbols && !(rendered.from == .russian && rendered.to == .english && Detector.isAddress(rendered.target[...])) {
+            lastOutcome = "оставлено: со знаками, только ⇧⇧"
+            return false
+        }
         guard !isException(rendered.source) else { lastOutcome = "оставлено: слово-исключение"; return false }
         guard !(argument && rendered.from == .english) else {
             lastOutcome = "оставлено: аргумент после ключа командной строки"

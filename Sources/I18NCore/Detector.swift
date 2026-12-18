@@ -166,7 +166,7 @@ public struct Detector: Sendable {
         // "ьщыюкг" is "mos.ru", "кузщкеюзва" is "report.pdf". No word of the dictionary has it.
         if from == .russian && to == .english {
             let end = Self.trailingPunctuationStart(target)
-            if end > 0 && Self.isDottedAddress(target[..<end]) { return String(scalars: target) }
+            if end > 0 && Self.isAddress(target[..<end]) { return String(scalars: target) }
         }
 
         var fallback: String?
@@ -190,6 +190,13 @@ public struct Detector: Sendable {
         // Only a known letter reading competes with a known word: "ujlf." is "года.", not "годаю".
         let letterKnown = letterReading.map { isKnownForm($0, language: to) } ?? false
         if tuning.letterReadingNeedsLexicon && !letterKnown { letterReading = nil }
+        // A capitalized name with attested nominative and genitive (Алексей, Алексея, Алексею).
+        // Prefer its dative over an accidental period after a shorter name.
+        if to == .russian, source.last == ".", target.first?.properties.isUppercase == true,
+           let name = letterReading, name.hasSuffix("ею"), letterKnown,
+           targetLexicon.contains(name.dropLast() + "й"), targetLexicon.contains(name.dropLast() + "я") {
+            return String(scalars: target)
+        }
         for wordEnd in stemEnd...count {
             guard let candidate = correctWord(source: source[..<wordEnd], from: from,
                                               target: target[..<wordEnd], to: to) else { continue }
@@ -325,6 +332,26 @@ public struct Detector: Sendable {
         return Self.dottedSuffixes.contains(String(scalars: stem[(lastDot + 1)...]).lowercased())
     }
 
+    /// Only complete, ASCII web addresses and mailboxes. No commands, credentials or numeric hosts.
+    static func isAddress(_ token: ArraySlice<Unicode.Scalar>) -> Bool {
+        guard token.contains(".") else { return false }
+        let text = String(scalars: token)
+        guard text.utf8.allSatisfy({ $0 < 128 }) else { return false }
+        let scheme = ["https://", "http://"].first { text.lowercased().hasPrefix($0) }
+        let parts = text.dropFirst(scheme?.count ?? 0).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let authority = parts.first, !authority.isEmpty else { return false }
+        let mailbox = authority.split(separator: "@", omittingEmptySubsequences: false)
+        guard let host = mailbox.last, isDottedAddress(Array(host.unicodeScalars)[...]) else { return false }
+        if mailbox.count == 2 {
+            let local = mailbox[0]
+            return scheme == nil && parts.count == 1 && !local.isEmpty &&
+                local.first != "." && local.last != "." && !local.contains("..") &&
+                local.allSatisfy { $0.isLetter || $0.isNumber || "._+-".contains($0) }
+        }
+        guard mailbox.count == 1 else { return false }
+        return parts.count == 1 || parts[1].allSatisfy { $0.isLetter || $0.isNumber || "-._~/".contains($0) }
+    }
+
     /// "mos.ru", "www.e1.ru", "report.pdf": labels of Latin letters, digits and hyphens, the first
     /// with two letters at least, the last a domain or file suffix of `dottedSuffixes`.
     static func isDottedAddress(_ token: ArraySlice<Unicode.Scalar>) -> Bool {
@@ -333,7 +360,7 @@ public struct Detector: Sendable {
               first.filter({ Language.english.isLetter($0) }).count >= 2,
               dottedSuffixes.contains(String(scalars: last).lowercased()) else { return false }
         return labels.allSatisfy { label in
-            !label.isEmpty && label.allSatisfy { Language.english.isLetter($0) || ("0"..."9").contains($0) || $0 == "-" }
+            !label.isEmpty && label.first != "-" && label.last != "-" && label.allSatisfy { Language.english.isLetter($0) || ("0"..."9").contains($0) || $0 == "-" }
         }
     }
 
