@@ -306,8 +306,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// An application comes forward: give it back its layout. A new one keeps the current layout.
     private func restoreLayout(for app: NSRunningApplication) {
-        guard Settings.layoutPerApp, !selfTestMode, let id = app.bundleIdentifier,
-              let layout = appLayouts[id], layout != inputSources.currentID else { return }
+        guard !selfTestMode, let id = app.bundleIdentifier,
+              let layout = Profiles.current.profile(for: id).layout ?? (Settings.layoutPerApp ? appLayouts[id] : nil),
+              layout != inputSources.currentID else { return }
         inputSources.select(id: layout)
     }
 

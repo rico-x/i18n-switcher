@@ -2,6 +2,7 @@ import AppKit
 
 struct AppProfile: Codable, Equatable {
     var cursor: Bool?
+    var layout: String?
 }
 
 struct Profiles: Codable, Equatable {
@@ -65,6 +66,11 @@ extension AppDelegate {
         let cursor = menu.group("Флаг у курсора")
         for (label, option) in [("Как в общих настройках", nil), ("Показывать", true), ("Скрывать", false)] as [(String, Bool?)] {
             cursor.addItem(CommandItem(label, checked: profile.cursor == option) { profile.cursor = option; save() })
+        }
+        let language = menu.group("Раскладка при активации")
+        language.addItem(CommandItem("По общей настройке", checked: profile.layout == nil) { profile.layout = nil; save() })
+        for (source, name) in layouts {
+            language.addItem(CommandItem(name, checked: profile.layout == source) { profile.layout = source; save() })
         }
     }
 }
