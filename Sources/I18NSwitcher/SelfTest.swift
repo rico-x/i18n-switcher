@@ -758,6 +758,13 @@ final class SelfTest: NSObject {
             try click(otherField)
             try doubleShift()
         }
+        try focusCheck("После щелчка и End ⇧⇧ не изменяет другое поле", old: ["abc"], new: "abc",
+                       layout: .russian) {
+            try type("abc")
+            try click(otherField)
+            try press(MacKey.end)
+            try doubleShift()
+        }
         try focusCheck("Другое приложение и обратно: слово не продолжается", old: ["ghbdtn "], new: "abc",
                        layout: .english) {
             try type("ghbdtn")
