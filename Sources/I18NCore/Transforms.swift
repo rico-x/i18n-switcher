@@ -23,6 +23,21 @@ public enum Transforms {
         return String(result)
     }
 
+    /// Manual, directional mapping between any two installed key tables. No language
+    /// model required. Unmapped characters (including emoji) are preserved.
+    public static func mapKeys(_ text: String, from: KeyLayout, to: KeyLayout) -> String {
+        var result = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if let stroke = from.stroke(for: scalar) ?? from.deadStroke(for: scalar),
+               let mapped = to.standaloneScalar(stroke) {
+                result.append(mapped)
+            } else {
+                result.append(scalar)
+            }
+        }
+        return String(result)
+    }
+
     public static func toggleCase(_ text: String) -> String {
         var result = ""
         result.reserveCapacity(text.utf8.count)

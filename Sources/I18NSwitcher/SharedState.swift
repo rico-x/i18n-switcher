@@ -71,6 +71,7 @@ struct SharedSnapshot {
     var pendingKeycodes: PendingKeycodes?
     var selection: SelectionRequest?
     var bindings = Bindings()
+    var manualPair: [String] = []
     /// Undoing an automatic correction with double Shift adds the word to the exceptions.
     var learnFromUndo = true
     var wordExceptions: Set<String> = []

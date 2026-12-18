@@ -95,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.midWord = Settings.midWord
             state.strictField = Settings.strictField
             state.acceptSynthetic = Settings.acceptSynthetic
+            state.manualPair = UserDefaults.standard.stringArray(forKey: "manualPair") ?? []
             state.bindings = selfTestMode ? Bindings() : Settings.bindings
             state.learnFromUndo = Settings.learnFromUndo
             state.wordExceptions = WordExceptions.words
@@ -498,6 +499,11 @@ extension AppDelegate {
         shared.update { $0.bindings = bindings; $0.appVersion += 1 }
     }
 
+    private func setPair(_ pair: [String]) {
+        UserDefaults.standard.set(pair, forKey: "manualPair")
+        shared.update { $0.manualPair = pair; $0.appVersion += 1 }
+    }
+
     private func prepareMenus() {
         let durations = status.durations
         durations.removeAllItems()
@@ -514,6 +520,18 @@ extension AppDelegate {
         let menu = status.gestures
         menu.removeAllItems()
         let current = shared.read().bindings
+        let pair = shared.read().manualPair
+        let choices = menu.group("Дополнительная пара для выделения")
+        choices.addItem(CommandItem("Выключено", checked: pair.isEmpty) { [weak self] in self?.setPair([]) })
+        for (index, first) in inputSources.entries.enumerated() {
+            for second in inputSources.entries.dropFirst(index + 1) {
+                let ids = [first.id, second.id]
+                choices.addItem(CommandItem(first.name + " ↔ " + second.name, checked: Set(ids) == Set(pair)) {
+                    [weak self] in self?.setPair(ids)
+                })
+            }
+        }
+        menu.addItem(.separator())
         for gesture in Gesture.allCases {
             let actions = menu.group(gesture.title + " — " + current[gesture].title)
             for action in Binding.allCases where !Settings.sandboxed || action != .phrase {

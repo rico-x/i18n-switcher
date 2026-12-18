@@ -13,6 +13,7 @@ enum TapNotice: Sendable {
 /// What to do with the selected text.
 enum SelectionAction: String, Sendable {
     /// Double Shift: convert between the layouts.
+    case pair = "Пара"
     case phrase = "Фраза"
     case convert = "⇧⇧"
     /// ⌃⌥C: lower → Sentence → UPPER, Caps Lock typing fixed.
@@ -396,6 +397,10 @@ final class KeyboardTap: @unchecked Sendable {
         case .changeCase, .transliterate:
             resetContext("сочетание " + gesture.title)
             requestSelection(action == .changeCase ? .changeCase : .transliterate)
+        case .pair:
+            guard snapshot.manualPair.count == 2 else { return }
+            resetContext("ручная пара")
+            requestSelection(.pair)
         case .phrase:
             guard !FocusProbe.disabled, typedPID == snapshot.frontmostPID, engine.currentWordLength > 0,
                   monotonicNow() <= engine.caretDeadline else { return }
@@ -523,6 +528,21 @@ final class KeyboardTap: @unchecked Sendable {
                      manual: true) {
                 engine.resetContext("исправлена фраза", now: monotonicNow())
                 metrics.update { $0.manualFixes += 1 }
+            }
+            return
+        }
+        if action == .pair {
+            guard let text, let source = snapshot.current, snapshot.layouts.indices.contains(source),
+                  let other = snapshot.manualPair.first(where: { $0 != snapshot.layouts[source].id }),
+                  snapshot.manualPair.contains(snapshot.layouts[source].id),
+                  let target = snapshot.layouts.firstIndex(where: { $0.id == other }) else { return }
+            let converted = Transforms.mapKeys(text, from: snapshot.layouts[source], to: snapshot.layouts[target])
+            guard converted != text else { return }
+            activeContext = context
+            if apply(Replacement(remove: 0, text: converted, boundary: nil, switchTo: target,
+                                 selectBack: converted.count), manual: true) {
+                engine.resetContext("ручная пара", now: monotonicNow())
+                metrics.update { $0.selectionFixes += 1 }
             }
             return
         }
