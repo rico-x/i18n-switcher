@@ -157,6 +157,22 @@ struct KeyboardTapTests {
         #expect(h.sent.isEmpty && h.shared.read().selection == nil)
     }
 
+    @Test func directLayoutGestureNeverReadsSelectionOrEditsWord() throws {
+        let h = Harness()
+        h.shared.update { $0.bindings.set(.option, .toggle) }
+        h.press(0)
+        h.release(0)
+        let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 58, keyDown: true))
+        event.flags = .maskAlternate
+        _ = h.tap.handle(.flagsChanged, event)
+        event.flags = []
+        _ = h.tap.handle(.flagsChanged, event)
+        #expect(h.sent.isEmpty && h.shared.read().selection == nil)
+        try #require(h.main.count == 1)
+        h.runMain()
+        #expect(h.selections == [KeyLayout.fixtureRussianPC.id])
+    }
+
     @Test func delayedCopyOnlyPassesForCurrentRequest() {
         let h = Harness()
         h.beginSelection(serial: 1)

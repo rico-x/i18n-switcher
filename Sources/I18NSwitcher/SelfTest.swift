@@ -288,6 +288,7 @@ final class SelfTest: NSObject {
             Self.trace.add("test  выделено после замены: \(selected)")
             try doubleShift()
         }
+        try customGestures()
         try gestureScenarios()
         try selectionScenarios()
         try clipboardScenarios()
@@ -483,6 +484,24 @@ final class SelfTest: NSObject {
         Thread.sleep(forTimeInterval: 0.04)
         try modifier(58, flags: [.maskControl], down: false)
         try modifier(59, flags: [], down: false)
+    }
+
+    private func customGestures() throws {
+        let saved = shared.read()
+        shared.update {
+            $0.bindings.set(.option, .toggle)
+            $0.autoSwitch = false
+        }
+        defer {
+            shared.update {
+                $0.bindings = saved.bindings
+                $0.autoSwitch = saved.autoSwitch
+            }
+        }
+        try check("Одиночный ⌥ только меняет язык", from: .english, expected: "ghbdtn", layout: .russian) {
+            try type("ghbdtn")
+            try optionTap()
+        }
     }
 
     /// Single Option, both Shifts, word exceptions and learning from an undo.

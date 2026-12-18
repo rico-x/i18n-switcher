@@ -380,7 +380,7 @@ final class KeyboardTap: @unchecked Sendable {
         guard !snapshot.paused else { return false }
         switch action {
         case .off: return false
-        case .auto: return true
+        case .auto, .toggle, .english, .russian: return true
         default: return snapshot.appMode != .off && sequencer.isIdle
         }
     }
@@ -395,6 +395,15 @@ final class KeyboardTap: @unchecked Sendable {
         case .changeCase, .transliterate:
             resetContext("сочетание " + gesture.title)
             requestSelection(action == .changeCase ? .changeCase : .transliterate)
+        case .toggle, .english, .russian:
+            let target = action == .toggle ? snapshot.current.flatMap { engine.counterpart(of: $0) }
+                : snapshot.layouts.firstIndex { $0.language == (action == .english ? .english : .russian) }
+            guard let target else { return }
+            cancelSelection()
+            engine.resetContext("смена раскладки " + gesture.title, now: monotonicNow())
+            guard target != snapshot.current else { return }
+            switchLayout(to: target)
+            metrics.update { $0.manualSwitches += 1 }
         }
     }
 

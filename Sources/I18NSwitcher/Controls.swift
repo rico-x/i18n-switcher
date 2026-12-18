@@ -17,11 +17,14 @@ enum Gesture: String, CaseIterable, Codable {
 }
 
 enum Binding: String, CaseIterable, Codable {
-    case off, fix, auto, changeCase, transliterate
+    case off, fix, toggle, english, russian, auto, changeCase, transliterate
     var title: String {
         switch self {
         case .off: "Выключено"
         case .fix: "Исправить или отменить"
+        case .toggle: "Только сменить раскладку"
+        case .english: "Английская"
+        case .russian: "Русская"
         case .auto: "Включить или выключить автоматику"
         case .changeCase: "Регистр выделения"
         case .transliterate: "Транслит выделения"
