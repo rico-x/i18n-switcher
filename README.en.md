@@ -1,0 +1,51 @@
+# i18n-switcher
+
+[Русский](README.md) · [Download for macOS](https://github.com/rico-x/i18n-switcher/releases/latest) · [Compatibility](docs/COMPATIBILITY.md)
+
+i18n-switcher corrects text typed with the wrong Russian or English keyboard layout. Type `ghbdtn` on an English keyboard to get **привет**, or `руддщ` on a Russian keyboard to get **hello**. It switches the active layout along with the text.
+
+![Word correction on Space](docs/images/demo.gif)
+
+The interface is in Russian. Features described here follow the source tree. Check the [changelog](CHANGELOG.md) for what has shipped.
+
+## Install
+
+1. On macOS 13 or later, enable both an English and a Russian keyboard layout.
+2. Download the ZIP and its checksum from the same release. Verify the archive with `shasum -a 256 -c <checksum-file>` in the download directory.
+3. Unzip and move the application to Applications. Releases are ad hoc signed. If macOS blocks launch, review the warning under System Settings → Privacy & Security. Only choose Open Anyway if you trust the download.
+4. Grant Accessibility access in Privacy & Security. Look for EN or RU in the menu bar. Quit any other automatic layout switcher.
+
+To update, quit the app and replace it in Applications. You may need to grant Accessibility access again. To uninstall, disable launch at login, quit, remove the app and revoke access.
+
+## Default controls
+
+| Gesture | Action |
+| --- | --- |
+| Space or Return | Correct a completed word. Early correction can also switch while you type. |
+| Shift + Space | Skip correction at the boundary. |
+| Double Shift or tap Option | Undo, fix a word, convert a selection or switch when there is nothing to fix. |
+| Both Shift keys together | Toggle automatic correction. |
+| Control + Option + C or T | Change the case of selected text or transliterate it. |
+| Option-click the menu icon | Pause or resume. |
+
+Use **Клавиши** to assign commands to gestures. A dedicated layout switch bypasses selection and clipboard checks. Single Shift assignments conflict with double Shift. The menu warns before changing them. For other installed layouts, choose a pair and assign the selection command. Its direction follows the active layout. Automatic detection remains limited to English and Russian.
+
+The optional phrase command converts the last two or three words, including existing text. It requires the last word to match recent typing. It is unavailable in the sandbox. The pause menu offers 5, 15 or 60 minutes and resuming when the foreground application changes.
+
+## Per-app controls
+
+Terminals, code editors, games and remote desktop clients default to manual correction. Use **Исключения** to control each app, defer correction until a word boundary, or send physical key codes to a remote desktop. Named profiles can share cursor flags, starting layouts, learning preferences and exceptions. Global, profile and app-specific word lists apply together.
+
+![Application rules](docs/images/applications.png)
+
+## Privacy and troubleshooting
+
+Typing is processed locally. The app makes no network requests. The Releases menu item opens the project page in your default browser. Updates are manual.
+
+The app can read selected text via Accessibility or temporarily use the clipboard when the selection is unknown. A concurrent clipboard change can interrupt conversion. For word recovery after Right or End and for the optional phrase command, the app requests up to 64 UTF-16 units before the caret and one after it within 15 seconds of typing in the same field. Secure input prevents normal operation.
+
+Undone corrections can become plain-text exceptions. Turn off learning and clear the relevant lists to avoid retaining these words. **Настройки и диагностика** contains a diagnostic summary and settings transfer. Exported JSON and automatic backups before import contain exclusions and learned words. Keep them private. Import the backup file shown after import to restore the previous settings.
+
+For a local build with Swift 6.2 and Xcode 26, run `swift test` and `REVIEW=1 ./scripts/build-app.sh` from the repository root. See the [developer guide](docs/DEVELOPMENT.md), [contribution guide](CONTRIBUTING.md) and [security reporting instructions](SECURITY.md).
+
+Code is [MIT licensed](LICENSE). Dictionary data is [CC BY-SA 4.0](Resources/dict/NOTICE.md).
