@@ -581,6 +581,30 @@ extension AppDelegate {
             UserDefaults.standard.set(!skip, forKey: "skipLongReselection")
             self?.shared.update { $0.skipLongReselection = !skip }
         })
+        tools.addItem(CommandItem("Экспорт настроек…") {
+            do {
+                let data = try JSONEncoder().encode(SettingsArchive(.standard))
+                _ = try SettingsArchive.parse(data)
+                UserTools.export(data, name: "i18n-switcher.json", type: .json)
+            } catch { UserTools.message("Ошибка экспорта", error.localizedDescription) }
+        })
+        tools.addItem(CommandItem("Импорт настроек…") { [weak self] in
+            guard let self, UserTools.importSettings() else { return }
+            Exclusions.reload()
+            self.appLayouts = Settings.appLayouts
+            self.shared.update {
+                $0.autoSwitch = Settings.autoSwitch
+                $0.midWord = Settings.midWord
+                $0.strictField = Settings.strictField
+                $0.bindings = Settings.bindings
+                $0.skipLongReselection = UserDefaults.standard.bool(forKey: "skipLongReselection")
+                $0.manualPair = UserDefaults.standard.stringArray(forKey: "manualPair") ?? []
+                $0.appVersion += 1
+            }
+            NotificationCenter.default.post(name: WordExceptions.changed, object: nil)
+            NotificationCenter.default.post(name: Exclusions.changed, object: nil)
+            self.applyRule()
+        })
     }
 
     private func diagnostics() {

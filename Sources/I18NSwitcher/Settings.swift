@@ -277,7 +277,7 @@ enum Exclusions {
         (defaults.dictionary(forKey: timingKey) as? [String: String] ?? [:]).compactMapValues(CorrectionTiming.init(rawValue:))
     }
 
-    private static func reload() {
+    static func reload() {
         rules = load()
         keycodeApps = loadKeycodeApps()
         timings = loadTimings()
