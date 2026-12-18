@@ -106,7 +106,8 @@ struct TypingEngineTests {
     /// Double Shift right after reads the buffer again and restores the word.
     @Test func doubleShiftAfterTheFieldWordRestoresIt() {
         var h = Harness()
-        h.typedThenRightArrow()
+        h.type("ghbdtn")
+        h.press(MacKey.rightArrow)
         let converted = h.doubleShift(fieldText: "ghbdtn ")
         #expect(converted)
         #expect(h.recorder.applied == [Replacement(remove: 7, text: "привет ", boundary: nil, switchTo: Self.ru)])
@@ -125,8 +126,10 @@ struct TypingEngineTests {
     ])
     func fieldWordIsReadOnItsLettersLayout(_ before: String, _ current: Int, _ remove: Int, _ text: String) {
         var h = Harness()
+        h.layout = before.first == "п" || before.first == "G" ? Self.us : Self.ru
+        h.type(String(before.split(separator: " ").last!))
+        h.press(MacKey.rightArrow)
         h.layout = current
-        h.typedThenRightArrow()
         let converted = h.doubleShift(fieldText: before)
         #expect(converted)
         #expect(h.recorder.applied.first?.remove == remove && h.recorder.applied.first?.text == text)
@@ -145,7 +148,8 @@ struct TypingEngineTests {
     /// click to another field, and a key typed since or the lifetime over leave nothing to read.
     @Test(arguments: [
         ([MacKey.rightArrow], true), ([MacKey.end], true), ([MacKey.leftArrow], false), ([MacKey.tab], false),
-        ([125], false), ([MacKey.rightArrow, MacKey.space], false), ([MacKey.leftArrow, MacKey.rightArrow], true),
+        ([125], false), ([MacKey.rightArrow, MacKey.space], false), ([MacKey.leftArrow, MacKey.rightArrow], false),
+        ([MacKey.tab, MacKey.end], false), ([MacKey.rightArrow, MacKey.end], true),
     ] as [([UInt16], Bool)])
     func fieldWordNeedsRightArrowOrEnd(_ keys: [UInt16], _ readable: Bool) {
         var h = Harness()
@@ -164,6 +168,19 @@ struct TypingEngineTests {
         #expect(!h.engine.mayReadFieldWord(now: h.clock + TypingEngine.lifetime + 1))
         h.engine.resetContext("щелчок мыши", now: h.clock)
         #expect(!h.engine.mayReadFieldWord(now: h.clock))
+    }
+
+    @Test func staleCaretDoesNotAuthorizeAnotherField() {
+        var h = Harness()
+        h.type("abc")
+        h.engine.resetContext("click", now: h.clock)
+        h.press(MacKey.end)
+        #expect(!h.engine.mayReadFieldWord(now: h.clock))
+        h.type("abc")
+        h.press(MacKey.end)
+        let changed = h.doubleShift(fieldText: "different")
+        #expect(!changed)
+        #expect(h.recorder.applied.isEmpty)
     }
 
     @Test func correctsOnSpaceAndSwitchesLayout() {

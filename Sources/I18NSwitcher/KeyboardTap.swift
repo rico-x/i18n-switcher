@@ -324,7 +324,7 @@ final class KeyboardTap: @unchecked Sendable {
         if acceptsTestInput {
             SelfTest.trace.add("tap   key kc=\(keyCode) layout=\(layout.map(String.init) ?? "-") current=\(snapshot.current.map(String.init) ?? "-") word=\(engine.currentWordLength) swallow=\(swallow)")
         }
-        if wasEmpty && engine.currentWordLength == 1 && snapshot.strictField && engine.autoSwitch {
+        if wasEmpty && engine.currentWordLength == 1 {
             probe.ensure(context: engine.contextGeneration, pid: snapshot.frontmostPID)
         }
         if swallow {
@@ -435,7 +435,9 @@ final class KeyboardTap: @unchecked Sendable {
         shared.update { $0.selection = request }
         let loop = CFRunLoopGetCurrent()!
         let context = engine.contextGeneration
-        probe.readSelection(request, isCurrent: { [self] in
+        let origin = action == .convert && typedPID == snapshot.frontmostPID && engine.mayReadFieldWord(now: monotonicNow())
+            ? engine.caretOrigin : nil
+        probe.readSelection(request, origin: origin, deadline: engine.caretDeadline, isCurrent: { [self] in
             !IsSecureEventInputEnabled() && frontmostPID() == request.pid && request.matches(shared.read())
         }, copyDelivered: { [shared] in
             let current = shared.read().selection

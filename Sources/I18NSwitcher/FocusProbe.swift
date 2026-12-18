@@ -33,6 +33,8 @@ final class FocusProbe: @unchecked Sendable {
     /// Applications asked to expose their accessibility tree (Electron/Chromium). Queue-confined.
     private var manualAccessibility = Set<pid_t>()
 
+    // Queue-confined. Never use a previous PID-only answer to authorize a text read.
+    private var typingField: (context: UInt64, element: AXUIElement)?
     init(metrics: Metrics) {
         self.metrics = metrics
     }
@@ -51,7 +53,7 @@ final class FocusProbe: @unchecked Sendable {
         guard needed else { return }
         queue.async { [self] in
             let started = monotonicNow()
-            let (allowed, description) = inspect(pid: pid)
+            let (allowed, description) = inspect(pid: pid, context: context)
             let finished = monotonicNow()
             state.withLockUnchecked { state in
                 if state.context == context {
@@ -87,7 +89,7 @@ final class FocusProbe: @unchecked Sendable {
         }
     }
 
-    private func inspect(pid: pid_t) -> (Bool, String) {
+    private func inspect(pid: pid_t, context: UInt64? = nil) -> (Bool, String) {
         let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "pid \(pid)"
         if IsSecureEventInputEnabled() { return (false, "\(app): защищённый ввод") }
 
@@ -102,6 +104,7 @@ final class FocusProbe: @unchecked Sendable {
         let valueSettable = settable(element, kAXValueAttribute)
         let rangeSettable = settable(element, kAXSelectedTextRangeAttribute)
         let allowed = !Self.nonTextRoles.contains(role) || valueSettable || rangeSettable
+        if let context, allowed { typingField = (context, element) }
         return (allowed, "\(app): \(role)/\(subrole) value=\(valueSettable) range=\(rangeSettable)")
     }
 
@@ -123,13 +126,15 @@ final class FocusProbe: @unchecked Sendable {
 
     /// Ask Accessibility first. Only an unknown selection permits the clipboard
     /// fallback. A blocked or stale request must not switch the layout.
-    func readSelection(_ request: SelectionRequest, isCurrent: @escaping @Sendable () -> Bool,
+    func readSelection(_ request: SelectionRequest, origin: UInt64?, deadline: UInt64,
+                       isCurrent: @escaping @Sendable () -> Bool,
                        copyDelivered: @escaping @Sendable () -> Bool,
                        completion: @escaping @Sendable (SelectionResult, Bool) -> Void) {
         queue.async { [self] in
+            guard DispatchQueue.main.sync(execute: isCurrent) else { completion(.cancelled, false); return }
             let result: SelectionResult
             var viaClipboard = false
-            switch Self.forceClipboard || Self.disabled ? .unknown : axSelection(pid: request.pid) {
+            switch Self.forceClipboard || Self.disabled ? .unknown : axSelection(pid: request.pid, origin: origin, deadline: deadline, isCurrent: isCurrent) {
             case .text(let text): result = .selection(text)
             case .none: result = .selection(nil)
             case .caret(let text): result = .beforeCaret(text)
@@ -158,47 +163,48 @@ final class FocusProbe: @unchecked Sendable {
         }
     }
 
-    private func axSelection(pid: pid_t) -> Selection {
+    private func axSelection(pid: pid_t, origin: UInt64?, deadline: UInt64, isCurrent: () -> Bool) -> Selection {
         if IsSecureEventInputEnabled() { return .blocked }
         guard let element = accessibleFocus(pid: pid).0 else { return .unknown }
         if string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return .blocked }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
               let text = value as? String else { return .unknown }
-        if text.isEmpty { return textBeforeCaret(element).map(Selection.caret) ?? .none }
-        return text.count > 4096 ? .none : .text(text)
+        guard text.isEmpty else { return text.count > 4096 ? .none : .text(text) }
+        guard let origin, let field = typingField, field.context == origin, CFEqual(element, field.element),
+              monotonicNow() <= deadline, DispatchQueue.main.sync(execute: isCurrent) else { return .none }
+        return textBeforeCaret(element, deadline: deadline).map(Selection.caret) ?? .none
     }
 
     /// UTF-16 units read before the caret: more than the longest word.
     private static let caretContext = 64
 
-    /// The text before a collapsed caret, for double Shift after the word buffer was dropped; nil
-    /// if the caret is inside a word (the Left arrow went back into it), which Backspace alone
-    /// cannot replace. The range is asked for first; a field that does not answer gives its whole
-    /// value, if short.
-    private func textBeforeCaret(_ element: AXUIElement) -> String? {
-        var rangeValue: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,
-              let rangeValue, CFGetTypeID(rangeValue) == AXValueGetTypeID() else { return nil }
-        var range = CFRange()
-        guard AXValueGetValue(rangeValue as! AXValue, .cfRange, &range), range.length == 0, range.location > 0 else {
-            return nil
+    /// Unknown bounds must not trigger a whole-field read or imply end of text.
+    static func contextBeforeCaret(position: Int, length: Int?, read: (CFRange) -> String?) -> String? {
+        guard position > 0 else { return nil }
+        if let length, position > length { return nil }
+        if length != position {
+            guard let next = read(CFRange(location: position, length: 1)), next.utf16.count == 1,
+                  next.first?.isWhitespace == true else { return nil }
         }
-        let start = max(0, range.location - Self.caretContext)
-        if let before = string(element, forRange: CFRange(location: start, length: range.location - start)), !before.isEmpty {
-            let after = string(element, forRange: CFRange(location: range.location, length: 1))
-            return Self.endsWord(after) ? before : nil
-        }
-        guard let whole = string(element, kAXValueAttribute).map({ $0 as NSString }),
-              whole.length >= range.location, whole.length <= 100_000 else { return nil }
-        let after = whole.length > range.location ? whole.substring(with: NSRange(location: range.location, length: 1)) : nil
-        return Self.endsWord(after) ? whole.substring(with: NSRange(location: start, length: range.location - start)) : nil
+        let count = min(position, caretContext)
+        guard let text = read(CFRange(location: position - count, length: count)),
+              text.utf16.count == count else { return nil }
+        return text
     }
 
-    /// What follows the caret leaves the word before it whole: nothing, a space or a line break.
-    private static func endsWord(_ after: String?) -> Bool {
-        guard let scalar = after?.unicodeScalars.first else { return true }
-        return scalar.properties.isWhitespace
+    private func textBeforeCaret(_ element: AXUIElement, deadline: UInt64) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.length == 0 else { return nil }
+        var count: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &count)
+        return Self.contextBeforeCaret(position: range.location, length: (count as? NSNumber)?.intValue) {
+            guard monotonicNow() <= deadline, !IsSecureEventInputEnabled() else { return nil }
+            return string(element, forRange: $0)
+        }
     }
 
     private func string(_ element: AXUIElement, forRange range: CFRange) -> String? {

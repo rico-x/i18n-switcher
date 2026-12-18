@@ -137,7 +137,9 @@ public struct TypingEngine: Sendable {
     private var manualWord = false
     /// The buffer was last dropped by Right arrow or End: the caret stayed in the field, after the
     /// text just typed.
-    private var droppedByCaretKey = false
+    public private(set) var caretOrigin: UInt64?
+    private var caretWord: String?
+    public var caretDeadline: UInt64 { lastInput &+ Self.lifetime }
     /// The current word was switched to the other layout in the middle: from which layout, and the
     /// one-letter word converted with it.
     private struct MidSwitch: Sendable {
@@ -239,12 +241,26 @@ public struct TypingEngine: Sendable {
         let code = event.keyCode
         if MacKey.isModifier(code) { return false }
         if event.shortcutModifier || MacKey.isNavigation(code) {
+            var candidate: (UInt64, String)?
+            if !event.shortcutModifier && !event.shift && (code == MacKey.rightArrow || code == MacKey.end),
+               lastInput != 0, event.timestamp &- lastInput <= Self.lifetime {
+                if let caretOrigin, let caretWord {
+                    candidate = (caretOrigin, caretWord)
+                } else if !invalid, !deadPending, !strokes.isEmpty, let wordLayout,
+                          let typed = layouts[wordLayout].scalars(strokes) {
+                    candidate = (contextGeneration, String(scalars: typed))
+                } else if let previous, let typed = layouts[previous.layout].scalars(previous.strokes) {
+                    candidate = (contextGeneration, String(scalars: typed))
+                }
+            }
             resetContext(event.shortcutModifier ? "сочетание клавиш (kc \(code))" : "клавиша навигации (kc \(code))",
                          now: event.timestamp)
-            droppedByCaretKey = !event.shortcutModifier && (code == MacKey.rightArrow || code == MacKey.end)
+            caretOrigin = candidate?.0
+            caretWord = candidate?.1
             return false
         }
-        droppedByCaretKey = false
+        caretOrigin = nil
+        caretWord = nil
         if lastInput != 0 && event.timestamp &- lastInput > Self.lifetime {
             resetText("пауза дольше 15 с", now: event.timestamp)
         }
@@ -433,7 +449,7 @@ public struct TypingEngine: Sendable {
     /// is most likely the one just typed, and double Shift may read it from the field. After a
     /// click, Tab, the Left arrow (into the word or before it) or another app it is not.
     public func mayReadFieldWord(now: UInt64) -> Bool {
-        droppedByCaretKey && lastInput != 0 && now &- lastInput <= Self.lifetime
+        caretOrigin != nil && lastInput != 0 && now &- lastInput <= Self.lifetime
     }
 
     /// Double Shift with nothing in the buffer: converts the word that ends at the caret, given the
@@ -452,7 +468,7 @@ public struct TypingEngine: Sendable {
         var start = scalars.endIndex
         while start > scalars.startIndex && !scalars[start - 1].properties.isWhitespace { start -= 1 }
         let word = scalars[start...]
-        guard !word.isEmpty, word.count <= Detector.maximumWordLength else { return false }
+        guard !word.isEmpty, word.count <= Detector.maximumWordLength, String(scalars: word) == caretWord else { return false }
 
         let letter = word.first { $0.properties.isAlphabetic }
         var order = Array(layouts.indices)
@@ -754,7 +770,8 @@ public struct TypingEngine: Sendable {
         lastClear = reason
         lastClearAt = now
         manualWord = false
-        droppedByCaretKey = false
+        caretOrigin = nil
+        caretWord = nil
         midSwitch = nil
         midWordClosed = false
         strokes.removeAll(keepingCapacity: true)
