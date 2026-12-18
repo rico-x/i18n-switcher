@@ -5,12 +5,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-MAIN_APP=build/i18n-switcher.app
+OUTPUT=build
+if [[ "${REVIEW:-0}" == 1 ]]; then OUTPUT=build/review; fi
+MAIN_APP="$OUTPUT/i18n-switcher.app"
 APP=$MAIN_APP
 PATTERN='i18n-switcher.app/Contents/MacOS/i18n-switcher'
 REPORT="$HOME/Library/Logs/i18n-switcher/selftest.txt"
 if [[ "${SANDBOX:-0}" == 1 ]]; then
-    APP=build/sandbox/i18n-switcher.app
+    APP="$OUTPUT/sandbox/i18n-switcher.app"
     # A sandboxed app's home is its container.
     REPORT="$HOME/Library/Containers/local.i18n-switcher/Data/Library/Logs/i18n-switcher/selftest.txt"
 fi

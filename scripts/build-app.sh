@@ -1,5 +1,6 @@
 #!/bin/bash
 # Builds build/i18n-switcher.app.
+#   REVIEW=1         Separate output in build/review without replacing the normal bundles
 #   SANDBOX=1        App Sandbox build in build/sandbox/i18n-switcher.app (same bundle id, so
 #                    the Accessibility permission is shared; settings live in its container)
 #   UNIVERSAL=1      arm64 + x86_64 (default: this Mac's architecture)
@@ -24,6 +25,9 @@ ENTITLEMENTS=()
 if [[ "${SANDBOX:-0}" == 1 ]]; then
     APP=build/sandbox/i18n-switcher.app
     ENTITLEMENTS=(--entitlements Resources/sandbox.entitlements)
+fi
+if [[ "${REVIEW:-0}" == 1 ]]; then
+    APP="build/review/${APP#build/}"
 fi
 ARCH_FLAGS=()
 if [[ "${UNIVERSAL:-0}" == 1 ]]; then
