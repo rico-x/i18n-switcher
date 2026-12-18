@@ -507,6 +507,25 @@ public struct TypingEngine: Sendable {
         return false
     }
 
+    /// Explicit opt-in command. Require the exact final word and two or three complete
+    /// words of one alphabet. Never cross punctuation, code, newlines or a truncated prefix.
+    public func phrase(_ before: String, layout: Int, now: UInt64) -> String? {
+        guard now &- lastInput <= Self.lifetime, wordLayout == layout, !invalid, !deadPending,
+              let target = counterpart(of: layout), let language = layouts[layout].language,
+              let typed = layouts[layout].scalars(strokes), !typed.isEmpty else { return nil }
+        var words = before.split(separator: " ", omittingEmptySubsequences: false)
+        if before.utf16.count >= 64 { words.removeFirst() }
+        guard words.last == Substring(String(scalars: typed)) else { return nil }
+        var converted: [String] = []
+        for word in words.suffix(3).reversed() {
+            guard !word.isEmpty, word.unicodeScalars.allSatisfy(language.isLetter) else { break }
+            let result = Transforms.convertSelection(String(word), first: layouts[layout], second: layouts[target])
+            guard result.count == word.count, result.unicodeScalars.allSatisfy(language.opposite.isLetter) else { break }
+            converted.append(result)
+        }
+        return converted.count >= 2 ? converted.reversed().joined(separator: " ") : nil
+    }
+
     /// Puts a word converted by hand back into the buffer, in the layout it now shows: as the
     /// current word if the caret is right after it, otherwise as the word before the space.
     private mutating func keep(_ word: Recent) {

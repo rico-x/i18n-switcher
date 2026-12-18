@@ -516,7 +516,7 @@ extension AppDelegate {
         let current = shared.read().bindings
         for gesture in Gesture.allCases {
             let actions = menu.group(gesture.title + " — " + current[gesture].title)
-            for action in Binding.allCases {
+            for action in Binding.allCases where !Settings.sandboxed || action != .phrase {
                 actions.addItem(CommandItem(action.title, checked: current[gesture] == action) { [weak self] in
                     var next = current
                     next.set(gesture, action)

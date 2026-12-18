@@ -13,6 +13,7 @@ enum TapNotice: Sendable {
 /// What to do with the selected text.
 enum SelectionAction: String, Sendable {
     /// Double Shift: convert between the layouts.
+    case phrase = "Фраза"
     case convert = "⇧⇧"
     /// ⌃⌥C: lower → Sentence → UPPER, Caps Lock typing fixed.
     case changeCase = "⌃⌥C"
@@ -395,6 +396,10 @@ final class KeyboardTap: @unchecked Sendable {
         case .changeCase, .transliterate:
             resetContext("сочетание " + gesture.title)
             requestSelection(action == .changeCase ? .changeCase : .transliterate)
+        case .phrase:
+            guard !FocusProbe.disabled, typedPID == snapshot.frontmostPID, engine.currentWordLength > 0,
+                  monotonicNow() <= engine.caretDeadline else { return }
+            requestSelection(.phrase)
         case .toggle, .english, .russian:
             let target = action == .toggle ? snapshot.current.flatMap { engine.counterpart(of: $0) }
                 : snapshot.layouts.firstIndex { $0.language == (action == .english ? .english : .russian) }
@@ -470,9 +475,9 @@ final class KeyboardTap: @unchecked Sendable {
         shared.update { $0.selection = request }
         let loop = CFRunLoopGetCurrent()!
         let context = engine.contextGeneration
-        let origin = action == .convert && typedPID == snapshot.frontmostPID && engine.mayReadFieldWord(now: monotonicNow())
-            ? engine.caretOrigin : nil
-        probe.readSelection(request, origin: origin, deadline: engine.caretDeadline, isCurrent: { [self] in
+        let recover = action == .convert && typedPID == snapshot.frontmostPID && engine.mayReadFieldWord(now: monotonicNow())
+        let origin = action == .phrase ? context : (recover ? engine.caretOrigin : nil)
+        probe.readSelection(request, allowClipboard: action != .phrase, origin: origin, deadline: engine.caretDeadline, isCurrent: { [self] in
             !IsSecureEventInputEnabled() && frontmostPID() == request.pid && request.matches(shared.read())
         }, copyDelivered: { [shared] in
             let current = shared.read().selection
@@ -505,10 +510,21 @@ final class KeyboardTap: @unchecked Sendable {
                                  context: UInt64, action: SelectionAction) {
         refresh()
         // Typing or a click since the request: the user moved on.
-        guard engine.contextGeneration == context, engine.currentWordLength == 0,
+        guard engine.contextGeneration == context, action == .phrase || engine.currentWordLength == 0,
               !snapshot.paused, snapshot.appMode != .off, sequencer.isIdle else { return }
         if acceptsTestInput {
             SelfTest.trace.add("tap   \(action.rawValue) selection=\(text?.debugDescription ?? "nil") clipboard=\(viaClipboard) caret=\(beforeCaret.map { "\($0.count) симв." } ?? "-")")
+        }
+        if action == .phrase {
+            guard let beforeCaret, let current = snapshot.current, let other = engine.counterpart(of: current),
+                  let replacement = engine.phrase(beforeCaret, layout: current, now: monotonicNow()) else { return }
+            activeContext = context
+            if apply(Replacement(remove: replacement.count, text: replacement, boundary: nil, switchTo: other),
+                     manual: true) {
+                engine.resetContext("исправлена фраза", now: monotonicNow())
+                metrics.update { $0.manualFixes += 1 }
+            }
+            return
         }
         if action != .convert {
             guard let text else { return }

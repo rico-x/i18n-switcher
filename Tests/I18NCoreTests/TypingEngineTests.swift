@@ -170,6 +170,17 @@ struct TypingEngineTests {
         #expect(!h.engine.mayReadFieldWord(now: h.clock))
     }
 
+    @Test func phraseNeedsCompleteRecentWords() {
+        var h = Harness()
+        h.engine.autoSwitch = false
+        h.type("ghbdtn rfr ltkf")
+        #expect(h.engine.phrase("ghbdtn rfr ltkf", layout: 0, now: h.clock) == "привет как дела")
+        #expect(h.engine.phrase("more ghbdtn rfr ltkf", layout: 0, now: h.clock) == "привет как дела")
+        #expect(h.engine.phrase("ghbdtn rfr other", layout: 0, now: h.clock) == nil)
+        #expect(h.engine.phrase("ghbdtn -- rfr\nltkf", layout: 0, now: h.clock) == nil)
+        #expect(h.engine.phrase("rfr ltkf", layout: 0, now: h.clock + TypingEngine.lifetime + 1) == nil)
+    }
+
     @Test func staleCaretDoesNotAuthorizeAnotherField() {
         var h = Harness()
         h.type("abc")

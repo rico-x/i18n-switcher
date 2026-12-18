@@ -490,6 +490,7 @@ final class SelfTest: NSObject {
         let saved = shared.read()
         shared.update {
             $0.bindings.set(.option, .toggle)
+            $0.bindings.set(.p, .phrase)
             $0.autoSwitch = false
         }
         defer {
@@ -501,6 +502,13 @@ final class SelfTest: NSObject {
         try check("Одиночный ⌥ только меняет язык", from: .english, expected: "ghbdtn", layout: .russian) {
             try type("ghbdtn")
             try optionTap()
+        }
+        if !FocusProbe.disabled {
+            try check("⌃⌥P исправляет три последних слова", from: .english, expected: "привет как дела", layout: .russian) {
+                try type("ghbdtn rfr ltkf")
+                try waitText("ghbdtn rfr ltkf")
+                try controlOption(35)
+            }
         }
     }
 
