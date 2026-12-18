@@ -84,26 +84,13 @@ enum Settings {
         }
     }
 
-    static var optionTap: Bool {
-        get { defaults.bool(forKey: "optionTap") }
-        set { defaults.set(newValue, forKey: "optionTap") }
-    }
-
-    static var shiftChord: Bool {
-        get { defaults.bool(forKey: "shiftChord") }
-        set { defaults.set(newValue, forKey: "shiftChord") }
-    }
-
-    /// ⌃⌥C: case of the selection.
-    static var caseHotkey: Bool {
-        get { defaults.bool(forKey: "caseHotkey") }
-        set { defaults.set(newValue, forKey: "caseHotkey") }
-    }
-
-    /// ⌃⌥T: transliteration of the selection.
-    static var translitHotkey: Bool {
-        get { defaults.bool(forKey: "translitHotkey") }
-        set { defaults.set(newValue, forKey: "translitHotkey") }
+    static var bindings: Bindings {
+        get {
+            if let data = defaults.data(forKey: "bindings"),
+               let value = try? JSONDecoder().decode(Bindings.self, from: data), value.valid { return value }
+            return Bindings(legacy: defaults)
+        }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "bindings") }
     }
 
     static var learnFromUndo: Bool {
@@ -205,7 +192,7 @@ enum AppMode: String, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .normal: "Работает полностью"
-        case .manualOnly: "Без автоисправления (⇧⇧ работает)"
+        case .manualOnly: "Только ручное исправление"
         case .off: "Отключено полностью"
         }
     }

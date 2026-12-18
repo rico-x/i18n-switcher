@@ -7,7 +7,7 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
     private let table = NSTableView()
     private let field = NSTextField()
     private let buttons = NSSegmentedControl()
-    private let learnBox = NSButton(checkboxWithTitle: "Запоминать слово, если его исправление отменено ⇧⇧ или ⌥",
+    private let learnBox = NSButton(checkboxWithTitle: "Запоминать слова при отмене автоисправления",
                                     target: nil, action: nil)
     private let forgetButton = NSButton(title: "Забыть изученные", target: nil, action: nil)
     private var words: [(word: String, learned: Bool)] = []
@@ -36,7 +36,7 @@ final class WordsWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, N
 
         let hint = NSTextField(wrappingLabelWithString:
             "Эти слова не исправляются автоматически. Пишите их так, как печатаете, например «git» или «ok». " +
-            "⇧⇧ и ⌥ для них работают. Изученные — слова, исправление которых вы отменили. " +
+            "Их можно исправить вручную. Изученные — слова, исправление которых вы отменили. " +
             "Список хранится открытым текстом в настройках на этом Mac.")
         hint.frame = NSRect(x: 20, y: 362, width: 380, height: 84)
         hint.autoresizingMask = [.width, .minYMargin]

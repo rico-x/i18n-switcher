@@ -39,6 +39,7 @@ final class KeyboardTap: @unchecked Sendable {
     // Tap-thread state.
     private var engine = TypingEngine(detector: .app)
     private var sequencer = KeySequencer()
+    private var singleShift = SingleTapDetector()
     private var shiftTaps = ShiftTapDetector()
     private var optionTaps = SingleTapDetector()
     private var shiftChord = ShiftChordDetector()
@@ -287,12 +288,10 @@ final class KeyboardTap: @unchecked Sendable {
             }
             return Unmanaged.passUnretained(event)
         }
-        if let action = selectionHotkey(keyCode: keyCode, flags: flags) {
+        if let gesture = hotkey(keyCode: keyCode, flags: flags) {
             swallowKeyUp = keyCode
             if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                resetContext("сочетание \(action.rawValue)")
-                if acceptsTestInput { SelfTest.trace.add("tap   \(action.rawValue)") }
-                requestSelection(action)
+                perform(gesture)
             }
             return nil
         }
@@ -352,11 +351,12 @@ final class KeyboardTap: @unchecked Sendable {
                                             right: flags.rawValue & Self.rightShiftBit != 0,
                                             otherModifiers: !flags.isDisjoint(with: command.union(.maskAlternate)))
         if chord || shiftChord.isChord {
+            singleShift.interrupt()
             shiftTaps.interrupt()
             optionTaps.interrupt()
             if chord {
                 refresh()
-                if snapshot.shiftChord && !snapshot.paused { notify(.toggleAutoSwitch) }
+                perform(.chord)
                 if acceptsTestInput { SelfTest.trace.add("tap   ⇧+⇧ chord") }
             }
             return
@@ -366,10 +366,36 @@ final class KeyboardTap: @unchecked Sendable {
                                                  otherModifiers: !flags.isDisjoint(with: command.union(.maskAlternate)), now: now)
         let optionTap = optionTaps.flagsChanged(pressed: flags.contains(.maskAlternate),
                                                 otherModifiers: !flags.isDisjoint(with: command.union(.maskShift)), now: now)
-        guard doubleShift || optionTap else { return }
+        let single = singleShift.flagsChanged(pressed: flags.contains(.maskShift),
+            otherModifiers: !flags.isDisjoint(with: command.union(.maskAlternate)), now: now)
+        guard doubleShift || optionTap || single else { return }
         refresh()
-        if !doubleShift && !snapshot.optionTap { return }
-        manualFix(gesture: doubleShift ? "⇧⇧" : "⌥")
+        if optionTap { perform(.option) }
+        else if doubleShift && snapshot.bindings[.doubleShift] != .off { perform(.doubleShift) }
+        else if single && (keyCode == 56 || keyCode == 60) { perform(keyCode == 56 ? .left : .right) }
+    }
+
+    /// Non-editing commands stay available during a replacement and in disabled apps.
+    private func allows(_ action: Binding) -> Bool {
+        guard !snapshot.paused else { return false }
+        switch action {
+        case .off: return false
+        case .auto: return true
+        default: return snapshot.appMode != .off && sequencer.isIdle
+        }
+    }
+
+    private func perform(_ gesture: Gesture) {
+        let action = snapshot.bindings[gesture]
+        guard allows(action) else { return }
+        switch action {
+        case .off: return
+        case .fix: manualFix(gesture: gesture.title)
+        case .auto: notify(.toggleAutoSwitch)
+        case .changeCase, .transliterate:
+            resetContext("сочетание " + gesture.title)
+            requestSelection(action == .changeCase ? .changeCase : .transliterate)
+        }
     }
 
     private static let leftShiftBit: UInt64 = 0x02  // NX_DEVICELSHIFTKEYMASK
@@ -397,20 +423,20 @@ final class KeyboardTap: @unchecked Sendable {
         }
     }
 
-    /// ⌃⌥C or ⌃⌥T by key position, so they work on every layout; nil while paused, in an app
-    /// where the switcher is off, or with the shortcut turned off.
-    private func selectionHotkey(keyCode: UInt16, flags: CGEventFlags) -> SelectionAction? {
+    /// Match by physical key. Pass through shortcuts whose actions cannot run.
+    private func hotkey(keyCode: UInt16, flags: CGEventFlags) -> Gesture? {
         guard flags.contains(.maskControl), flags.contains(.maskAlternate),
-              flags.isDisjoint(with: [.maskCommand, .maskShift]),
-              !snapshot.paused, snapshot.appMode != .off else { return nil }
+              flags.isDisjoint(with: [.maskCommand, .maskShift]) else { return nil }
         switch keyCode {
-        case MacKey.c where snapshot.caseHotkey: return .changeCase
-        case MacKey.t where snapshot.translitHotkey: return .transliterate
+        case MacKey.c where allows(snapshot.bindings[.c]): return .c
+        case MacKey.t where allows(snapshot.bindings[.t]): return .t
+        case 35 where allows(snapshot.bindings[.p]): return .p
         default: return nil
         }
     }
 
     private func interruptGestures() {
+        singleShift.interrupt()
         shiftTaps.interrupt()
         optionTaps.interrupt()
         shiftChord.interrupt()

@@ -93,10 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.midWord = Settings.midWord
             state.strictField = Settings.strictField
             state.acceptSynthetic = Settings.acceptSynthetic
-            state.optionTap = Settings.optionTap
-            state.shiftChord = Settings.shiftChord
-            state.caseHotkey = Settings.caseHotkey
-            state.translitHotkey = Settings.translitHotkey
+            state.bindings = selfTestMode ? Bindings() : Settings.bindings
             state.learnFromUndo = Settings.learnFromUndo
             state.wordExceptions = WordExceptions.words
             state.exceptionsVersion += 1
@@ -356,6 +353,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.shared.update { $0.paused.toggle() }
             self?.refreshStatus()
         }
+        status.prepare = { [weak self] in
+            guard let self else { return "Пауза" }
+            self.prepareMenus()
+            return "Пауза"
+        }
         status.onToggleStrict = { [weak self] in
             Settings.strictField.toggle()
             self?.shared.update { $0.strictField = Settings.strictField }
@@ -390,26 +392,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.onToggleBoundaryOnly = { [weak self] in
             guard let app = self?.frontApp, let id = app.bundleIdentifier else { return }
             Exclusions.setTiming(Exclusions.timing(for: app) == .boundaryOnly ? .general : .boundaryOnly, for: id)
-        }
-        status.onToggleOption = { [weak self] in
-            Settings.optionTap.toggle()
-            self?.shared.update { $0.optionTap = Settings.optionTap }
-            self?.refreshStatus()
-        }
-        status.onToggleChord = { [weak self] in
-            Settings.shiftChord.toggle()
-            self?.shared.update { $0.shiftChord = Settings.shiftChord }
-            self?.refreshStatus()
-        }
-        status.onToggleCaseHotkey = { [weak self] in
-            Settings.caseHotkey.toggle()
-            self?.shared.update { $0.caseHotkey = Settings.caseHotkey }
-            self?.refreshStatus()
-        }
-        status.onToggleTranslitHotkey = { [weak self] in
-            Settings.translitHotkey.toggle()
-            self?.shared.update { $0.translitHotkey = Settings.translitHotkey }
-            self?.refreshStatus()
         }
         status.onShowSecureInput = { [weak self] in self?.secureInput.explain() }
         status.onSetMenuBarStyle = { [weak self] style in self?.setMenuBarStyle(style) }
@@ -467,8 +449,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             label: inputSources.currentLabel, paused: state.paused, autoSwitch: state.autoSwitch,
             hasAccess: tap != nil, appName: frontApp?.localizedName, appMode: state.appMode,
             keycodeTyping: state.keycodeTyping, boundaryOnly: state.boundaryOnly,
-            optionTap: state.optionTap, shiftChord: state.shiftChord,
-            caseHotkey: state.caseHotkey, translitHotkey: state.translitHotkey,
             secureInputApp: secureInput.blockingApp,
             strictField: state.strictField,
             acceptSynthetic: state.acceptSynthetic,
@@ -491,5 +471,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let directory = Self.statsURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? report.write(to: Self.statsURL, atomically: true, encoding: .utf8)
+    }
+}
+
+extension AppDelegate {
+    private func updateBindings(_ bindings: Bindings) {
+        Settings.bindings = bindings
+        shared.update { $0.bindings = bindings; $0.appVersion += 1 }
+    }
+
+    private func prepareMenus() {
+        let menu = status.gestures
+        menu.removeAllItems()
+        let current = shared.read().bindings
+        for gesture in Gesture.allCases {
+            let actions = menu.group(gesture.title + " — " + current[gesture].title)
+            for action in Binding.allCases {
+                actions.addItem(CommandItem(action.title, checked: current[gesture] == action) { [weak self] in
+                    var next = current
+                    next.set(gesture, action)
+                    let conflicts = Gesture.allCases.filter { $0 != gesture && current[$0] != next[$0] }
+                    if !conflicts.isEmpty {
+                        let alert = NSAlert()
+                        alert.messageText = "Отключить " + conflicts.map(\.title).joined(separator: ", ") + "?"
+                        alert.informativeText = "Одиночный и двойной Shift нельзя назначить одновременно."
+                        alert.addButton(withTitle: "Переназначить")
+                        alert.addButton(withTitle: "Отмена")
+                        guard alert.runModal() == .alertFirstButtonReturn else { return }
+                    }
+                    self?.updateBindings(next)
+                })
+            }
+        }
+        menu.addItem(.separator())
+        menu.addItem(CommandItem("Вернуть стандартные действия") { [weak self] in self?.updateBindings(Bindings()) })
     }
 }

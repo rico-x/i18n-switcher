@@ -13,10 +13,6 @@ final class StatusController: NSObject {
         var keycodeTyping = false
         /// The frontmost app corrects at the word boundary only.
         var boundaryOnly = false
-        var optionTap = true
-        var shiftChord = true
-        var caseHotkey = true
-        var translitHotkey = true
         /// Name of the app whose secure input blinds the tap, while it lasts.
         var secureInputApp: String?
         var strictField = true
@@ -41,10 +37,8 @@ final class StatusController: NSObject {
     var onShowWords: (() -> Void)?
     var onToggleKeycodes: (() -> Void)?
     var onToggleBoundaryOnly: (() -> Void)?
-    var onToggleOption: (() -> Void)?
-    var onToggleChord: (() -> Void)?
-    var onToggleCaseHotkey: (() -> Void)?
-    var onToggleTranslitHotkey: (() -> Void)?
+    let gestures = NSMenu()
+    var prepare: (() -> String)?
     var onShowSecureInput: (() -> Void)?
     var onSetMenuBarStyle: ((Settings.MenuBarStyle) -> Void)?
     var onSetIndicator: ((CursorIndicator.Options) -> Void)?
@@ -67,10 +61,6 @@ final class StatusController: NSObject {
     private let wordsItem = NSMenuItem(title: "Слова-исключения…", action: #selector(showWords), keyEquivalent: "")
     private let keycodesItem = NSMenuItem(title: "Вводить кодами клавиш", action: #selector(toggleKeycodes), keyEquivalent: "")
     private let boundaryItem = NSMenuItem(title: "Только на границе слова", action: #selector(toggleBoundaryOnly), keyEquivalent: "")
-    private let optionItem = NSMenuItem(title: "⌥ — как ⇧⇧", action: #selector(toggleOption), keyEquivalent: "")
-    private let chordItem = NSMenuItem(title: "Левый + правый ⇧ — автопереключение", action: #selector(toggleChord), keyEquivalent: "")
-    private let caseItem = NSMenuItem(title: "⌃⌥C — регистр выделения", action: #selector(toggleCaseHotkey), keyEquivalent: "")
-    private let translitItem = NSMenuItem(title: "⌃⌥T — транслит выделения", action: #selector(toggleTranslitHotkey), keyEquivalent: "")
     private let secureItem = NSMenuItem(title: "", action: #selector(showSecureInput), keyEquivalent: "")
     private let accessItem = NSMenuItem(title: "Разрешить доступ к клавиатуре…", action: #selector(requestAccess), keyEquivalent: "")
     private let strictItem = NSMenuItem(title: "Не исправлять в списках, кнопках и меню", action: #selector(toggleStrict), keyEquivalent: "")
@@ -91,9 +81,9 @@ final class StatusController: NSObject {
     override init() {
         super.init()
         for menuItem in [autoItem, pauseItem, accessItem, strictItem, syntheticItem, exclusionsItem, wordsItem,
-                         keycodesItem, boundaryItem, optionItem, chordItem, secureItem, loginItem,
+                         keycodesItem, boundaryItem, secureItem, loginItem,
                          cursorItem, cursorSmallItem, cursorTypingItem, cursorEditableItem, perAppItem,
-                         midWordItem, caseItem, translitItem] + styleItems {
+                         midWordItem] + styleItems {
             menuItem.target = self
         }
         for mode in AppMode.allCases {
@@ -109,14 +99,6 @@ final class StatusController: NSObject {
         keycodesItem.toolTip = "Для удалённых рабочих столов, виртуальных машин и приложений, которые не принимают символы"
         appItem.submenu = appMenu
 
-        let gestures = NSMenu()
-        gestures.addItem(optionItem)
-        gestures.addItem(chordItem)
-        gestures.addItem(.separator())
-        gestures.addItem(caseItem)
-        gestures.addItem(translitItem)
-        caseItem.toolTip = "Каждое нажатие: строчные → Как в предложении → ПРОПИСНЫЕ; «пРИВЕТ» → «Привет»"
-        translitItem.toolTip = "«privet» ↔ «привет»: в другую сторону от того, каких букв в выделении больше"
         let gesturesItem = NSMenuItem(title: "Клавиши", action: nil, keyEquivalent: "")
         gesturesItem.submenu = gestures
 
@@ -217,10 +199,6 @@ final class StatusController: NSObject {
         boundaryItem.state = model.boundaryOnly ? .on : .off
         // Only an app that works fully has corrections to time.
         boundaryItem.isEnabled = model.appMode == .normal
-        optionItem.state = model.optionTap ? .on : .off
-        chordItem.state = model.shiftChord ? .on : .off
-        caseItem.state = model.caseHotkey ? .on : .off
-        translitItem.state = model.translitHotkey ? .on : .off
         secureItem.isHidden = model.secureInputApp == nil
         if let app = model.secureInputApp {
             secureItem.title = "⚠︎ «\(app)» включило защищённый ввод — как исправить…"
@@ -236,6 +214,7 @@ final class StatusController: NSObject {
             onTogglePause?()
             return
         }
+        pauseItem.title = prepare?() ?? "Пауза"
         refreshLoginItem()
         item.menu = menu
         item.button?.performClick(nil)
@@ -339,10 +318,6 @@ final class StatusController: NSObject {
     @objc private func showWords() { onShowWords?() }
     @objc private func toggleKeycodes() { onToggleKeycodes?() }
     @objc private func toggleBoundaryOnly() { onToggleBoundaryOnly?() }
-    @objc private func toggleOption() { onToggleOption?() }
-    @objc private func toggleChord() { onToggleChord?() }
-    @objc private func toggleCaseHotkey() { onToggleCaseHotkey?() }
-    @objc private func toggleTranslitHotkey() { onToggleTranslitHotkey?() }
     @objc private func showSecureInput() { onShowSecureInput?() }
     @objc private func setAppMode(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let mode = AppMode(rawValue: raw) { onSetAppMode?(mode) }

@@ -13,10 +13,14 @@ private final class Harness {
     var main: [@Sendable () -> Void] = []
     var sent: [CGEvent] = []
     var selections: [String] = []
+    var toggles = 0
     var onSelect: () -> Bool = { true }
 
     lazy var tap = KeyboardTap(
         shared: shared, metrics: metrics, probe: FocusProbe(metrics: metrics),
+        notify: { [unowned self] notice in
+            if case .toggleAutoSwitch = notice { toggles += 1 }
+        },
         injector: Injector { [unowned self] in sent.append($0) },
         onMain: { [unowned self] in main.append($0) },
         frontmostPID: { [unowned self] in pid },
@@ -74,6 +78,19 @@ private final class Harness {
         return events.map { tap.handle($0.type, $0) != nil }
     }
 
+    func flags(_ code: UInt16, _ bits: UInt64) {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: bits != 0)!
+        event.flags = bits == 0 ? [] : CGEventFlags(rawValue: bits).union(.maskShift)
+        _ = tap.handle(.flagsChanged, event)
+    }
+
+    func bothShifts() {
+        flags(56, 2)
+        flags(60, 6)
+        flags(60, 2)
+        flags(56, 0)
+    }
+
     func click() {
         _ = tap.handle(.leftMouseDown, CGEvent(source: nil)!)
     }
@@ -101,6 +118,45 @@ private final class Harness {
 }
 
 struct KeyboardTapTests {
+    @Test func autoGestureInDisabledAppHonoursPause() {
+        let h = Harness()
+        h.shared.update { $0.appMode = .off }
+        h.bothShifts()
+        #expect(h.toggles == 1)
+        h.shared.update { $0.paused = true }
+        h.bothShifts()
+        #expect(h.toggles == 1)
+        #expect(h.sent.isEmpty && h.shared.read().selection == nil)
+    }
+
+    @Test func autoGesturePreservesDeferredReplacement() throws {
+        let h = Harness()
+        try h.correct()
+        let batch = try #require(h.shared.read().pendingKeycodes?.batch)
+        h.bothShifts()
+        #expect(h.toggles == 1)
+        #expect(h.shared.read().pendingKeycodes?.batch == batch)
+        h.runMain()
+        #expect(!h.sent.isEmpty)
+    }
+
+    @Test func singleShiftRespectsTypingAndDisabledApp() {
+        let h = Harness()
+        h.shared.update { $0.bindings.set(.left, .auto); $0.bindings.set(.right, .fix) }
+        h.flags(56, 2)
+        h.flags(56, 0)
+        #expect(h.toggles == 1)
+        h.flags(56, 2)
+        h.press(0)
+        h.release(0)
+        h.flags(56, 0)
+        #expect(h.toggles == 1)
+        h.shared.update { $0.appMode = .off }
+        h.flags(60, 4)
+        h.flags(60, 0)
+        #expect(h.sent.isEmpty && h.shared.read().selection == nil)
+    }
+
     @Test func delayedCopyOnlyPassesForCurrentRequest() {
         let h = Harness()
         h.beginSelection(serial: 1)

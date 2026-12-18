@@ -70,12 +70,7 @@ struct SharedSnapshot {
     var keycodeTyping = false
     var pendingKeycodes: PendingKeycodes?
     var selection: SelectionRequest?
-    /// Gestures: a single Option tap acts like double Shift; both Shifts toggle auto-correction.
-    var optionTap = true
-    var shiftChord = true
-    /// ⌃⌥C cycles the case of the selection, ⌃⌥T transliterates it.
-    var caseHotkey = true
-    var translitHotkey = true
+    var bindings = Bindings()
     /// Undoing an automatic correction with double Shift adds the word to the exceptions.
     var learnFromUndo = true
     var wordExceptions: Set<String> = []
