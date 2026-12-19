@@ -290,8 +290,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if pause != .running && !pause.active(now: Date(), pid: app.processIdentifier) { setPause(.running) }
         frontApp = app
         metrics.noteApp(app.processIdentifier, name: app.bundleIdentifier ?? app.localizedName)
+        // The application may have brought its own layout without a report of the system.
+        inputSources.resync()
         restoreLayout(for: app)
         applyRule(activated: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.inputSources.resync() }
     }
 
     /// The layout now selected belongs to the frontmost application (typed, switched or corrected).

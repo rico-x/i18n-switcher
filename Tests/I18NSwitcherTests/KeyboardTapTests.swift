@@ -427,6 +427,60 @@ struct KeyboardTapTests {
         #expect(pressStale(h, KeyLayout.fixtureUS.stroke(for: "g")!.keyCode) == "g")
     }
 
+    /// Presses a key that carries the character of `layout`, whatever layout the system reported.
+    @discardableResult
+    private func press(_ h: Harness, _ code: UInt16, in layout: KeyLayout) -> Bool {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
+        event.flags = []
+        var c = UniChar(layout.scalarValue(KeyStroke(keyCode: code, shift: false)))
+        event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
+        return h.tap.handle(.keyDown, event) != nil
+    }
+
+    private func type(_ h: Harness, _ word: String, in layout: KeyLayout) {
+        for stroke in KeyLayout.fixtureUS.strokes(for: word)! { press(h, stroke.keyCode, in: layout) }
+    }
+
+    /// Sublime with "Automatically switch to a document's input source": the application comes
+    /// forward with its own Russian layout and the system sends no report, so it still says US.
+    /// The spaces must not drop each word: ⌃⌥P converts the whole line, not the last word.
+    @Test func unreportedLayoutKeepsTheLine() throws {
+        let h = Harness()
+        h.shared.update {
+            $0.keycodeTyping = false
+            $0.appMode = .manualOnly
+            $0.bindings.set(.p, .phrase)
+            $0.appVersion += 1
+        }
+        type(h, "hello", in: .fixtureRussianPC)
+        h.press(MacKey.space)
+        type(h, "world", in: .fixtureRussianPC)
+        let report = try #require(h.metrics.report())
+        #expect(!report.contains(TypingEngine.layoutChangedReason))
+        #expect(report.contains("по символам клавиш 1"))
+        let hotkey = CGEvent(keyboardEventSource: nil, virtualKey: 35, keyDown: true)!
+        hotkey.flags = [.maskControl, .maskAlternate]
+        _ = h.tap.handle(.keyDown, hotkey)
+        while !h.main.isEmpty { h.runMain() }
+        let backspaces = h.sent.filter {
+            $0.type == .keyDown && $0.getIntegerValueField(.keyboardEventKeycode) == Int64(MacKey.delete)
+        }
+        #expect(backspaces.count == 11)
+        #expect(h.selections == [KeyLayout.fixtureUS.id])
+    }
+
+    /// A report of the system ends the layout the keys showed: a space after it belongs to the
+    /// reported layout, as after a switch by hand in the middle of a word.
+    @Test func reportEndsTheUnreportedLayout() throws {
+        let h = Harness()
+        h.shared.update { $0.appMode = .manualOnly }
+        type(h, "hel", in: .fixtureRussianPC)
+        h.shared.update { $0.systemVersion += 1 }
+        h.press(MacKey.space)
+        let report = try #require(h.metrics.report())
+        #expect(report.contains(TypingEngine.layoutChangedReason))
+    }
+
     @Test func staleEventsCannotCompleteANewBatch() throws {
         let h = Harness()
         try h.correct()

@@ -41,6 +41,10 @@ final class Metrics: @unchecked Sendable {
         /// Keys that came with the previous layout's character right after a switch and were
         /// given the new layout's one.
         var rewrittenKeys = 0
+        /// The selected layout changed without a report of the system: found by reading it again,
+        /// or by the characters of the keys.
+        var missedReports = 0
+        var observedLayouts = 0
         var probes: [String] = []
         var foreignKeys = 0
         var lastForeignPID: pid_t = 0
@@ -156,6 +160,7 @@ final class Metrics: @unchecked Sendable {
         lines.append("Замена, от отправки до прохождения последнего события: \(summary(data.injectRoundTrips))")
         lines.append("Смена раскладки, от вызова до уведомления системы: \(summary(data.switchLatencies))")
         lines.append("Смена раскладки, сам вызов (главный поток занят): \(summary(data.switchCalls))")
+        lines.append("Смена раскладки без уведомления системы: найдена повторным чтением \(data.missedReports), по символам клавиш \(data.observedLayouts)")
         var foreign = "Нажатий от других программ (пропущены): \(data.foreignKeys)"
         if data.lastForeignPID > 0 { foreign += ", последнее от \(Self.name(data.lastForeignPID, data.appNames))" }
         lines.append(foreign)

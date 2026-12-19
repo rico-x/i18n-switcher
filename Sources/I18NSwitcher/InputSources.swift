@@ -20,6 +20,8 @@ final class InputSources: NSObject {
     private let shared: SharedState
     private let metrics: Metrics
     private var switchRequestedAt: UInt64 = 0
+    /// Requests made so far: a check scheduled after one is left to the next.
+    private var requests = 0
     /// The report being published follows a switch of ours.
     private var answered = false
     var onChange: (() -> Void)?
@@ -60,7 +62,32 @@ final class InputSources: NSObject {
             switchRequestedAt = 0
             return false
         }
+        // A request for the layout already selected brings no report.
+        requests += 1
+        let request = requests
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.requests == request else { return }
+            self.resync()
+        }
         return true
+    }
+
+    /// Reads the selected layout again and reports it if it differs from the last report: macOS
+    /// may send no notification when "Automatically switch to a document's input source" gives
+    /// an application its layout back.
+    func resync() {
+        // The report of a request made a moment ago is still on its way.
+        if switchRequestedAt != 0 && monotonicNow() &- switchRequestedAt < 250_000_000 { return }
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return }
+        let id: String? = property(source, kTISPropertyInputSourceID)
+        guard id != currentID else {
+            switchRequestedAt = 0 // asked for the layout already selected: no report will come
+            return
+        }
+        answered = switchRequestedAt != 0
+        switchRequestedAt = 0
+        metrics.update { $0.missedReports += 1 }
+        publishCurrent()
     }
 
     func select(language: Language) {

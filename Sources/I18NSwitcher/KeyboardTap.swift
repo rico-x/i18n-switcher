@@ -82,6 +82,12 @@ final class KeyboardTap: @unchecked Sendable {
     private var ownSwitch: OwnSwitch?
     /// How long an unconfirmed switch waits for its first key in the new layout.
     var ownSwitchWindow: UInt64 = 1_500_000_000
+    /// A layout the characters of the keys showed while the system reported another one, with
+    /// the report it was seen against. When "Automatically switch to a document's input source"
+    /// gives an application its own layout back, macOS may send no report: keys without a
+    /// character (space, Return, Backspace) then went to the reported layout, and every word was
+    /// dropped as switched in the middle.
+    private var observed: (layout: Int, systemVersion: Int)?
 
     /// Events kept, without text, for the report of a word dropped because one of its keys came
     /// in another layout than the first ones.
@@ -788,11 +794,13 @@ final class KeyboardTap: @unchecked Sendable {
         if state.layoutsVersion != layoutsVersion {
             layoutsVersion = state.layoutsVersion
             engine.setLayouts(state.layouts)
+            observed = nil
         }
         if state.appVersion != appVersion {
             noteLayoutEvent(LayoutEvent(kind: .app, time: monotonicNow()))
             appVersion = state.appVersion
             ownSwitch = nil
+            observed = nil
             resetContext("другое приложение", focusChanged: true)
             engine.keepsPhrase = state.bindings.actions.values.contains(.phrase)
         }
@@ -820,6 +828,13 @@ final class KeyboardTap: @unchecked Sendable {
         }
         snapshot = state
         if let own = ownSwitch, own.to < state.layouts.count { snapshot.current = own.to }
+        if let seen = observed {
+            if ownSwitch == nil, seen.systemVersion == state.systemVersion, seen.layout < state.layouts.count {
+                snapshot.current = seen.layout
+            } else {
+                observed = nil
+            }
+        }
     }
 
     private func resetContext(_ reason: String, focusChanged: Bool = false) {
@@ -909,6 +924,10 @@ final class KeyboardTap: @unchecked Sendable {
         }
         if let match {
             snapshot.current = match
+            if ownSwitch == nil && observed?.layout != match {
+                observed = (match, snapshot.systemVersion)
+                metrics.update { $0.observedLayouts += 1 }
+            }
             lastResolve = .match
         }
         return match ?? current
