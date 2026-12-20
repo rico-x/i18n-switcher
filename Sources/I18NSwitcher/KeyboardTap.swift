@@ -271,6 +271,7 @@ final class KeyboardTap: @unchecked Sendable {
         // selection request or the gesture of the field the user moved to.
         if down && !isReplay {
             cancelSelection()
+            cancelPlainPaste()
             interruptGestures()
         }
         refresh()
@@ -281,6 +282,7 @@ final class KeyboardTap: @unchecked Sendable {
             guard sequencer.replaySeen(held) else { return nil }
             if down {
                 cancelSelection()
+                cancelPlainPaste()
                 interruptGestures()
             }
             currentKey = down ? held : nil
@@ -499,7 +501,7 @@ final class KeyboardTap: @unchecked Sendable {
         snapshot.plainPaste = serial
         shared.update { $0.plainPaste = serial }
         onMain { [self] in
-            // A click into another field of the same window clears the request.
+            // A click or a key, Tab included, clears the request.
             func current() -> Bool {
                 let state = shared.read()
                 return frontmostPID() == pid && state.appVersion == app && state.plainPaste == serial
@@ -540,6 +542,14 @@ final class KeyboardTap: @unchecked Sendable {
             paste.plain = plain
             later(Self.plainPasteHold) { [self] in finishPlainPaste(paste, pid: pid) }
         }
+    }
+
+    /// Tap thread: a key, a click or a reset; a request not yet sent is void.
+    private func cancelPlainPaste() {
+        // Only the tap sets a request, always in both places: nil here is nil there.
+        guard snapshot.plainPaste != nil else { return }
+        snapshot.plainPaste = nil
+        shared.update { $0.plainPaste = nil }
     }
 
     /// Main thread: the formats go back once, and the report says when the text was read.
@@ -936,10 +946,7 @@ final class KeyboardTap: @unchecked Sendable {
 
     private func resetContext(_ reason: String, focusChanged: Bool = false) {
         cancelSelection()
-        if snapshot.plainPaste != nil {
-            snapshot.plainPaste = nil
-            shared.update { $0.plainPaste = nil }
-        }
+        cancelPlainPaste()
         if injectStartedAt != 0 && shared.read().pendingKeycodes != nil {
             cancelKeycodes(discardHeld: true)
         } else if focusChanged && sequencer.injectPending > 0 {

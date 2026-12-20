@@ -687,3 +687,25 @@ struct KeyboardTapTests {
         #expect(h.press(1))
     }
 }
+
+/// ⌃⌥V is pasted only into the field it was pressed in.
+extension KeyboardTapTests {
+    /// Tab or Shift+Tab before the main thread runs: the key reaches the application, ⌘V is not
+    /// sent and the clipboard is not touched.
+    @Test(arguments: [false, true])
+    func plainPasteTabBeforeMainCancels(shift: Bool) throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        let version = h.board.changeCount
+        try #require(!pressPlainPaste(h))
+        _ = h.release(MacKey.v)
+        let tab = CGEvent(keyboardEventSource: nil, virtualKey: MacKey.tab, keyDown: true)!
+        tab.flags = shift ? .maskShift : []
+        #expect(h.tap.handle(.keyDown, tab) != nil)
+        try #require(h.main.count == 1)
+        h.runMain()
+        #expect(h.sent.isEmpty)
+        #expect(h.board.changeCount == version)
+        #expect(h.delayed.isEmpty)
+    }
+}
