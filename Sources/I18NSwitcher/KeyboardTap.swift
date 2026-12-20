@@ -31,6 +31,25 @@ final class KeyboardTap: @unchecked Sendable {
     private let frontmostPID: () -> pid_t?
     private let selectLayout: (String) -> Bool
     private let notify: (TapNotice) -> Void
+    /// The clipboard of "paste without formatting", and how its formats are given back later.
+    private let pasteboard: NSPasteboard
+    private let later: (TimeInterval, @escaping @Sendable () -> Void) -> Void
+    /// The formats come back this long after the plain text was first read, but not before the
+    /// shortest wait after ⌘V (the first reader may be a clipboard tool), and at the longest wait
+    /// if nothing reads it.
+    static let plainPasteAfterRead: TimeInterval = 0.5
+    static let plainPasteShortest: TimeInterval = 1
+    static let plainPasteHold: TimeInterval = 5
+    /// One "paste without formatting", on the main thread.
+    final class PlainPaste {
+        fileprivate(set) var plain: Clipboard.PlainText?
+        fileprivate var posted: UInt64 = 0
+        fileprivate var readAt: UInt64 = 0
+        fileprivate var done = false
+    }
+    /// Main thread; lets tests see that a finished paste lets go of the saved clipboard.
+    private(set) weak var lastPlainPaste: PlainPaste?
+    private var nextPlainPaste: UInt32 = 0
     /// Self-test mode: events tagged by SelfTest count as the user's typing.
     private let acceptsTestInput: Bool
     /// Set while a callback posts events, to keep its time out of the plain-event histogram.
@@ -119,6 +138,10 @@ final class KeyboardTap: @unchecked Sendable {
          injector: Injector = Injector(),
          onMain: @escaping (@escaping @Sendable () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
          frontmostPID: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+         pasteboard: NSPasteboard = .general,
+         later: @escaping (TimeInterval, @escaping @Sendable () -> Void) -> Void = {
+             DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1)
+         },
          selectLayout: @escaping (String) -> Bool) {
         self.shared = shared
         self.metrics = metrics
@@ -128,6 +151,8 @@ final class KeyboardTap: @unchecked Sendable {
         self.injector = injector
         self.onMain = onMain
         self.frontmostPID = frontmostPID
+        self.pasteboard = pasteboard
+        self.later = later
         self.selectLayout = selectLayout
     }
 
@@ -408,6 +433,9 @@ final class KeyboardTap: @unchecked Sendable {
             resetContext("ручная пара")
             requestSelection(.pair)
         case .phrase: fixPhrase(gesture: gesture.title)
+        case .plainPaste:
+            resetContext("вставка без форматирования")
+            pastePlain(gesture: gesture.title)
         case .toggle, .english, .russian:
             let target = action == .toggle ? snapshot.current.flatMap { engine.counterpart(of: $0) }
                 : snapshot.layouts.firstIndex { $0.language == (action == .english ? .english : .russian) }
@@ -462,6 +490,74 @@ final class KeyboardTap: @unchecked Sendable {
         }
     }
 
+    /// "Paste without formatting": ⌘V with only the plain text of the clipboard in it; the other
+    /// formats come back once the application has read it. The text is never typed.
+    private func pastePlain(gesture: String) {
+        let pid = snapshot.frontmostPID, app = snapshot.appVersion
+        nextPlainPaste = nextPlainPaste == .max ? 1 : nextPlainPaste + 1
+        let serial = nextPlainPaste
+        snapshot.plainPaste = serial
+        shared.update { $0.plainPaste = serial }
+        onMain { [self] in
+            // A click into another field of the same window clears the request.
+            func current() -> Bool {
+                let state = shared.read()
+                return frontmostPID() == pid && state.appVersion == app && state.plainPaste == serial
+            }
+            guard current() else { return }
+            let paste = PlainPaste()
+            lastPlainPaste = paste
+            guard let plain = Clipboard.preparePlainText(on: pasteboard, onRead: { [self, weak paste] in
+                guard let paste, !paste.done else { return }
+                paste.readAt = monotonicNow()
+                // Read before ⌘V: another program; the application's own read cannot be seen now.
+                guard paste.posted != 0 else { return }
+                let since = TimeInterval(paste.readAt &- paste.posted) / 1e9
+                let delay = max(Self.plainPasteAfterRead, Self.plainPasteShortest - since)
+                later(delay) { [self, weak paste] in
+                    if let paste { finishPlainPaste(paste, pid: pid) }
+                }
+            }) else {
+                let line = "\(gesture), вставка без форматирования: в буфере обмена нет текста, запись конфиденциальная или её нельзя сохранить"
+                metrics.update { data in
+                    data.manualMisses.append((pid, line))
+                    if data.manualMisses.count > 10 { data.manualMisses.removeFirst() }
+                }
+                return
+            }
+            guard current() else {
+                paste.done = true
+                Clipboard.finishPlainText(plain, on: pasteboard)
+                shared.update { if $0.plainPaste == serial { $0.plainPaste = nil } }
+                return
+            }
+            paste.posted = monotonicNow()
+            injector.shortcut(MacKey.v, flags: .maskCommand)
+            shared.update { if $0.plainPaste == serial { $0.plainPaste = nil } }
+            metrics.update { $0.plainPastes += 1 }
+            if acceptsTestInput { SelfTest.trace.add("tap   \(gesture) вставка без форматирования") }
+            guard plain.saved != nil else { return }
+            paste.plain = plain
+            later(Self.plainPasteHold) { [self] in finishPlainPaste(paste, pid: pid) }
+        }
+    }
+
+    /// Main thread: the formats go back once, and the report says when the text was read.
+    private func finishPlainPaste(_ paste: PlainPaste, pid: pid_t) {
+        guard !paste.done, let plain = paste.plain else { return }
+        paste.done = true
+        paste.plain = nil
+        let restored = Clipboard.finishPlainText(plain, on: pasteboard)
+        var line = paste.readAt == 0 ? "текст не прочитан за \(Int(Self.plainPasteHold)) с"
+            : paste.readAt < paste.posted ? "текст прочитан до ⌘V другой программой"
+            : "текст впервые прочитан через \((paste.readAt &- paste.posted) / 1_000_000) мс"
+        line += restored ? ", форматы возвращены" : ", буфер уже изменён, форматы не возвращены"
+        metrics.update { data in
+            data.plainPasteLog.append((pid, line))
+            if data.plainPasteLog.count > 10 { data.plainPasteLog.removeFirst() }
+        }
+    }
+
     /// Match by physical key. Pass through shortcuts whose actions cannot run.
     private func hotkey(keyCode: UInt16, flags: CGEventFlags) -> Gesture? {
         guard flags.contains(.maskControl), flags.contains(.maskAlternate),
@@ -469,6 +565,7 @@ final class KeyboardTap: @unchecked Sendable {
         switch keyCode {
         case MacKey.c where allows(snapshot.bindings[.c]): return .c
         case MacKey.t where allows(snapshot.bindings[.t]): return .t
+        case MacKey.v where allows(snapshot.bindings[.v]): return .v
         case 35 where allows(snapshot.bindings[.p]): return .p
         default: return nil
         }
@@ -839,6 +936,10 @@ final class KeyboardTap: @unchecked Sendable {
 
     private func resetContext(_ reason: String, focusChanged: Bool = false) {
         cancelSelection()
+        if snapshot.plainPaste != nil {
+            snapshot.plainPaste = nil
+            shared.update { $0.plainPaste = nil }
+        }
         if injectStartedAt != 0 && shared.read().pendingKeycodes != nil {
             cancelKeycodes(discardHeld: true)
         } else if focusChanged && sequencer.injectPending > 0 {

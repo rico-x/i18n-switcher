@@ -1145,6 +1145,7 @@ final class SelfTest: NSObject {
             try select("Привет")
             try controlOption(MacKey.t)
         }
+        try plainPasteScenario(marker: marker)
         try check("Буфер обмена: строка с переводом строки не трогается", from: .english, expected: "ghbdtn\n",
                   layout: .russian) {
             try select("ghbdtn\n")
@@ -1154,6 +1155,52 @@ final class SelfTest: NSObject {
         let kept = DispatchQueue.main.sync { NSPasteboard.general.string(forType: .string) } == marker
         if !kept { failures += 1 }
         lines.append("\(kept ? "OK  " : "FAIL") Буфер обмена: содержимое восстановлено")
+    }
+
+    /// ⌃⌥V into a rich text view: the text comes without its bold font, and the clipboard gets its
+    /// formats back. The test's own marker is put back in the clipboard after.
+    private func plainPasteScenario(marker: String) throws {
+        let bold = "жирный текст"
+        let written = DispatchQueue.main.sync { () -> Bool in
+            textView.isRichText = true
+            let range = NSRange(location: 0, length: (bold as NSString).length)
+            guard let rtf = NSAttributedString(string: bold, attributes: [.font: NSFont.boldSystemFont(ofSize: 20)])
+                .rtf(from: range, documentAttributes: [:]) else { return false }
+            let item = NSPasteboardItem()
+            item.setData(rtf, forType: .rtf)
+            item.setString(bold, forType: .string)
+            NSPasteboard.general.clearContents()
+            return NSPasteboard.general.writeObjects([item])
+        }
+        defer { DispatchQueue.main.sync { textView.isRichText = false } }
+        guard written else { throw Aborted(reason: "не удалось записать в буфер текст с форматированием") }
+        try check("Буфер обмена: ⌃⌥V вставляет текст", from: .english, expected: bold, layout: .english) {
+            try controlOption(MacKey.v)
+        }
+        let plain = DispatchQueue.main.sync { () -> Bool in
+            guard let storage = textView.textStorage, storage.length > 0,
+                  let font = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont else { return false }
+            return !font.fontDescriptor.symbolicTraits.contains(.bold)
+        }
+        // The text view has read the text: the formats come back soon after, not at the longest wait.
+        var restored = false
+        let deadline = Date().addingTimeInterval(KeyboardTap.plainPasteAfterRead + 1)
+        while !restored && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+            restored = DispatchQueue.main.sync {
+                NSPasteboard.general.pasteboardItems?.first?.types.contains(.rtf) == true
+            }
+        }
+        let ok = plain && restored
+        if !ok { failures += 1 }
+        var line = "\(ok ? "OK  " : "FAIL") Буфер обмена: ⌃⌥V без жирного шрифта, форматы вернулись"
+        if !plain { line += ": вставлен жирный текст" }
+        if !restored { line += ": в буфере нет RTF" }
+        lines.append(line)
+        DispatchQueue.main.sync {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(marker, forType: .string)
+        }
     }
 
     /// Puts `text` into the text view and selects all of it, as a person would with the mouse.

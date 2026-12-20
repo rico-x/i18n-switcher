@@ -239,6 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // ⌘C reaches a text view only as a menu key equivalent, as in any real app.
         let edit = NSMenu(title: "Правка")
         edit.addItem(withTitle: "Скопировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Вставить", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Выбрать все", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         // And ⌃⌘Space opens Emoji & Symbols, as the menu item of i18n-switcher presses it.
         let emoji = edit.addItem(withTitle: "Эмодзи и символы",

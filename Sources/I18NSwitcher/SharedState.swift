@@ -70,6 +70,9 @@ struct SharedSnapshot {
     var keycodeTyping = false
     var pendingKeycodes: PendingKeycodes?
     var selection: SelectionRequest?
+    /// The pending "paste without formatting". The tap clears it on a click, an application
+    /// switch or another reset; the main thread sends ⌘V only while it stands.
+    var plainPaste: UInt32?
     var bindings = Bindings()
     var skipLongReselection = false
     func reselect(_ length: Int) -> Int { skipLongReselection && length > 256 ? 0 : length }

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import I18NCore
@@ -15,6 +16,9 @@ private final class Harness {
     var selections: [String] = []
     var toggles = 0
     var onSelect: () -> Bool = { true }
+    let board = NSPasteboard.withUniqueName()
+    var delayed: [@Sendable () -> Void] = []
+    var delays: [TimeInterval] = []
 
     lazy var tap = KeyboardTap(
         shared: shared, metrics: metrics, probe: FocusProbe(metrics: metrics),
@@ -24,6 +28,8 @@ private final class Harness {
         injector: Injector { [unowned self] in sent.append($0) },
         onMain: { [unowned self] in main.append($0) },
         frontmostPID: { [unowned self] in pid },
+        pasteboard: board,
+        later: { [unowned self] delay, work in delays.append(delay); delayed.append(work) },
         selectLayout: { [unowned self] id in
             selections.append(id)
             return onSelect()
@@ -41,6 +47,8 @@ private final class Harness {
             $0.midWord = false
         }
     }
+
+    deinit { board.releaseGlobally() }
 
     @discardableResult
     func press(_ code: UInt16) -> Bool {
@@ -479,6 +487,128 @@ struct KeyboardTapTests {
         h.press(MacKey.space)
         let report = try #require(h.metrics.report())
         #expect(report.contains(TypingEngine.layoutChangedReason))
+    }
+
+    private func pressPlainPaste(_ h: Harness) -> Bool {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: MacKey.v, keyDown: true)!
+        event.flags = [.maskControl, .maskAlternate]
+        return h.tap.handle(.keyDown, event) != nil
+    }
+
+    /// ⌃⌥V: ⌘V alone, with only the plain text in the clipboard; the formats come back later.
+    @Test func plainPastePostsCommandVAndRestores() throws {
+        let h = Harness()
+        let item = NSPasteboardItem()
+        item.setData(Data("{\\rtf1 bold}".utf8), forType: .rtf)
+        item.setString("bold", forType: .string)
+        h.board.clearContents()
+        try #require(h.board.writeObjects([item]))
+        #expect(!pressPlainPaste(h))
+        try #require(h.main.count == 1)
+        h.runMain()
+        #expect(h.codes(h.sent) == [Int64(MacKey.v), Int64(MacKey.v)])
+        #expect(h.sent.allSatisfy { $0.flags.contains(.maskCommand) && !$0.flags.contains(.maskControl) })
+        #expect(h.sent.allSatisfy { $0.getIntegerValueField(.eventSourceUserData) >> 32 == Injector.shortcutTag })
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == false)
+        #expect(h.deliver().allSatisfy { $0 })
+        // Only the longest wait is set until the application reads the text.
+        try #require(h.delayed.count == 1)
+        let read = h.board.string(forType: .string)
+        #expect(read == "bold")
+        try #require(h.delayed.count == 2)
+        // Read at once: the shortest wait after ⌘V still holds, a clipboard tool may have read first.
+        #expect(h.delays.last ?? 0 > KeyboardTap.plainPasteShortest - 0.1)
+        h.delayed.removeLast()()
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == true)
+        let report = h.metrics.report() ?? ""
+        #expect(report.contains("вставок без форматирования 1"))
+        #expect(report.contains("текст впервые прочитан через"))
+        #expect(report.contains("форматы возвращены"))
+        // The longest wait finds the work done and changes nothing.
+        let version = h.board.changeCount
+        h.delayed.removeFirst()()
+        #expect(h.board.changeCount == version)
+    }
+
+    /// An application that never reads the text: the formats come back at the longest wait.
+    @Test func plainPasteUnreadRestoresAtTheLongestWait() throws {
+        let h = Harness()
+        let item = NSPasteboardItem()
+        item.setData(Data("{\\rtf1 bold}".utf8), forType: .rtf)
+        item.setString("bold", forType: .string)
+        h.board.clearContents()
+        try #require(h.board.writeObjects([item]))
+        #expect(!pressPlainPaste(h))
+        h.runMain()
+        try #require(h.delayed.count == 1)
+        h.delayed.removeFirst()()
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == true)
+        #expect(h.metrics.report()?.contains("текст не прочитан") == true)
+    }
+
+    /// Another application in front by the time the main thread runs: nothing is pasted or changed.
+    @Test func plainPasteSkipsAfterAnotherApplicationCameForward() throws {
+        let h = Harness()
+        h.board.clearContents()
+        h.board.setString("text", forType: .string)
+        let version = h.board.changeCount
+        #expect(!pressPlainPaste(h))
+        h.pid = 43
+        h.runMain()
+        #expect(h.sent.isEmpty)
+        #expect(h.board.changeCount == version)
+    }
+
+    /// A click into another field before the main thread runs: nothing is pasted or changed.
+    @Test func plainPasteSkipsAfterAClick() throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        let version = h.board.changeCount
+        #expect(!pressPlainPaste(h))
+        _ = h.tap.handle(.leftMouseDown, CGEvent(source: nil)!)
+        h.runMain()
+        #expect(h.sent.isEmpty)
+        #expect(h.board.changeCount == version)
+        #expect(h.delayed.isEmpty)
+        #expect(h.metrics.report()?.contains("вставка без форматирования:") != true)
+    }
+
+    /// A finished paste lets go of the saved clipboard: after the read, at the longest wait, and
+    /// when another application came forward.
+    @Test(arguments: ["read", "unread", "cancelled"])
+    func plainPasteReleasesTheSavedClipboard(ending: String) throws {
+        let h = Harness()
+        weak var paste: KeyboardTap.PlainPaste?
+        weak var promise: Clipboard.PlainTextPromise?
+        try autoreleasepool {
+            try writeRich(on: h.board)
+            #expect(!pressPlainPaste(h))
+            if ending == "cancelled" { h.pid = 43 }
+            h.runMain()
+            paste = h.tap.lastPlainPaste
+            promise = paste?.plain?.promise
+            if ending != "cancelled" { try #require(promise != nil) }
+            if ending == "read" { _ = h.board.string(forType: .string) }
+            while !h.delayed.isEmpty { h.delayed.removeFirst()() }
+        }
+        #expect(paste == nil)
+        #expect(promise == nil)
+    }
+
+    private func writeRich(on board: NSPasteboard) throws {
+        let item = NSPasteboardItem()
+        item.setData(Data("{\\rtf1 bold}".utf8), forType: .rtf)
+        item.setString("bold", forType: .string)
+        board.clearContents()
+        try #require(board.writeObjects([item]))
+    }
+
+    /// Unbound, ⌃⌥V is the application's own shortcut.
+    @Test func plainPasteUnboundPassesTheShortcut() {
+        let h = Harness()
+        h.shared.update { $0.bindings.set(.v, .off) }
+        #expect(pressPlainPaste(h))
+        #expect(h.main.isEmpty)
     }
 
     @Test func staleEventsCannotCompleteANewBatch() throws {

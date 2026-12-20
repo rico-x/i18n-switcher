@@ -1,7 +1,7 @@
 import AppKit
 
 enum Gesture: String, CaseIterable, Codable {
-    case doubleShift, option, chord, left, right, c, t, p
+    case doubleShift, option, chord, left, right, c, t, p, v
     var title: String {
         switch self {
         case .doubleShift: "⇧⇧"
@@ -12,12 +12,13 @@ enum Gesture: String, CaseIterable, Codable {
         case .c: "⌃⌥C"
         case .t: "⌃⌥T"
         case .p: "⌃⌥P"
+        case .v: "⌃⌥V"
         }
     }
 }
 
 enum Binding: String, CaseIterable, Codable {
-    case off, fix, toggle, english, russian, auto, changeCase, transliterate, phrase, pair
+    case off, fix, toggle, english, russian, auto, changeCase, transliterate, phrase, pair, plainPaste
     var title: String {
         switch self {
         case .off: "Выключено"
@@ -30,13 +31,14 @@ enum Binding: String, CaseIterable, Codable {
         case .transliterate: "Транслит выделения"
         case .pair: "Выделение в другой паре"
         case .phrase: "Последние слова (эксперимент)"
+        case .plainPaste: "Вставить без форматирования"
         }
     }
 }
 
 struct Bindings: Codable, Equatable {
     private(set) var actions: [String: Binding] = ["doubleShift": .fix, "option": .fix, "chord": .auto,
-                                                   "c": .changeCase, "t": .transliterate]
+                                                   "c": .changeCase, "t": .transliterate, "v": .plainPaste]
     init() {}
     init(legacy defaults: UserDefaults) {
         for (gesture, key) in [(Gesture.option, "optionTap"), (.chord, "shiftChord"),

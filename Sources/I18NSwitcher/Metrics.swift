@@ -23,6 +23,7 @@ final class Metrics: @unchecked Sendable {
         /// ⌃⌥C and ⌃⌥T applied to a selection.
         var caseChanges = 0
         var transliterations = 0
+        var plainPastes = 0
         var selectionViaClipboard = 0
         var blockedByField = 0
         var heldKeys = 0
@@ -50,6 +51,8 @@ final class Metrics: @unchecked Sendable {
         var lastForeignPID: pid_t = 0
         /// Double Shift or Option with no word to fix: frontmost pid and the buffer state.
         var manualMisses: [(pid_t, String)] = []
+        /// "Paste without formatting": when the application read the text, without the text.
+        var plainPasteLog: [(pid_t, String)] = []
         /// The last words: app, length, layout and outcome, without the text.
         var recentWords: [(pid_t, String)] = []
         /// Words dropped because a key came in another layout: the events before, without text.
@@ -104,7 +107,7 @@ final class Metrics: @unchecked Sendable {
             data.appNames[pid] = name
             guard data.appNames.count > 64 else { return }
             // Keep the names the report can still print.
-            let used = Set(data.recentWords.map(\.0) + data.manualMisses.map(\.0) + [pid])
+            let used = Set(data.recentWords.map(\.0) + data.manualMisses.map(\.0) + data.plainPasteLog.map(\.0) + [pid])
             data.appNames = data.appNames.filter { used.contains($0.key) }
         }
     }
@@ -151,7 +154,7 @@ final class Metrics: @unchecked Sendable {
         }
         lines.append("Обработчик с отправкой замены или повтора: \(summary(data.postingCallbacks))")
         lines.append("Автоисправлений: \(data.corrections), ⇧⇧: исправлений \(data.manualFixes), " +
-                     "выделений \(data.selectionFixes) (через буфер обмена \(data.selectionViaClipboard)), слов перед курсором из поля \(data.caretFixes), переключений раскладки \(data.manualSwitches); регистр \(data.caseChanges), транслит \(data.transliterations)")
+                     "выделений \(data.selectionFixes) (через буфер обмена \(data.selectionViaClipboard)), слов перед курсором из поля \(data.caretFixes), переключений раскладки \(data.manualSwitches); регистр \(data.caseChanges), транслит \(data.transliterations), вставок без форматирования \(data.plainPastes)")
         lines.append("Не исправлено (поле не подтверждено): \(data.blockedByField)")
         lines.append("Задержано нажатий на время замены: \(data.heldKeys), повторов без символа раскладки: \(data.replayLayoutMisses), " +
                      "нажатий в старой раскладке сразу после переключения (исправлены): \(data.rewrittenKeys)")
@@ -168,6 +171,11 @@ final class Metrics: @unchecked Sendable {
             lines.append("")
             lines.append("Ручные команды без слова для исправления (приложение, состояние буфера):")
             lines.append(contentsOf: data.manualMisses.map { "  \(Self.name($0.0, data.appNames)): \($0.1)" })
+        }
+        if !data.plainPasteLog.isEmpty {
+            lines.append("")
+            lines.append("Вставка без форматирования (приложение: когда прочитан текст):")
+            lines.append(contentsOf: data.plainPasteLog.map { "  \(Self.name($0.0, data.appNames)): \($0.1)" })
         }
         if !data.layoutIncidents.isEmpty {
             lines.append("")

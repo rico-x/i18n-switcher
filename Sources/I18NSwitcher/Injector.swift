@@ -24,6 +24,16 @@ struct Injector {
         self.send = send
     }
 
+    /// A shortcut pressed for the user, down and up, with exactly these flags: the tap passes it on.
+    func shortcut(_ keyCode: UInt16, flags: CGEventFlags) {
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else { continue }
+            event.flags = flags
+            event.setIntegerValueField(.eventSourceUserData, value: Self.shortcutTag << 32)
+            send(event)
+        }
+    }
+
     /// Space if a dead key waits (`commitDead`), Backspace x `remove`, the text, the boundary key,
     /// then Shift+Left x `selectBack`.
     /// With `keyLayout` the text becomes the key presses that type it in that layout (as a real

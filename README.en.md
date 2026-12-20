@@ -26,6 +26,7 @@ To update, quit the app and replace it in Applications. You may need to grant Ac
 | Double Shift or tap Option | Undo, fix a word, convert a selection or switch when there is nothing to fix. |
 | Both Shift keys together | Toggle automatic correction. |
 | Control + Option + C or T | Change the case of selected text or transliterate it. |
+| Control + Option + V | Paste the clipboard as plain text, without fonts, colours or links. |
 | Option-click the menu icon | Pause or resume. |
 
 Use **Клавиши** to assign commands to gestures. A dedicated layout switch bypasses selection and clipboard checks. Single Shift assignments conflict with double Shift. The menu warns before changing them. For other installed layouts, choose a pair and assign the selection command. Its direction follows the active layout. Automatic detection remains limited to English and Russian.
@@ -42,7 +43,7 @@ Terminals, code editors, games and remote desktop clients default to manual corr
 
 Typing is processed locally. The app makes no network requests. The Releases menu item opens the project page in your default browser. Updates are manual.
 
-The app can read selected text via Accessibility or temporarily use the clipboard when the selection is unknown. A concurrent clipboard change can interrupt conversion. For word recovery after Right or End, the app requests up to 64 UTF-16 units before the caret and one after it within 15 seconds of typing in the same field. Secure input prevents normal operation.
+The app can read selected text via Accessibility or temporarily use the clipboard when the selection is unknown. A concurrent clipboard change can interrupt conversion. Plain-text paste keeps every clipboard format in memory, leaves only the text for one Command + V and puts the formats back half a second after the text is first read, no sooner than one second and no later than five seconds after Command + V, unless something new was copied meanwhile. If you changed the assignments in an earlier version, Control + Option + V stays unassigned: assign it in **Клавиши** or restore the default commands. For word recovery after Right or End, the app requests up to 64 UTF-16 units before the caret and one after it within 15 seconds of typing in the same field. Secure input prevents normal operation.
 
 Undone corrections can become plain-text exceptions. Turn off learning and clear the relevant lists to avoid retaining these words. **Настройки и диагностика** contains a diagnostic summary and settings transfer. Exported JSON and automatic backups before import contain exclusions and learned words. Keep them private. Import the backup file shown after import to restore the previous settings.
 

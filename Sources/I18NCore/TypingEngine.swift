@@ -13,6 +13,7 @@ public enum MacKey {
     /// Letter keys by position (ANSI): the same on every layout.
     public static let c: UInt16 = 8
     public static let t: UInt16 = 17
+    public static let v: UInt16 = 9
 
     /// Shift, Control, Option, Command, Caps Lock, Fn.
     @inline(__always)
