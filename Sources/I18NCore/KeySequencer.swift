@@ -176,17 +176,22 @@ public struct ShiftTapDetector: Sendable {
 public struct SingleTapDetector: Sendable {
     public var maximumTap: UInt64 = 300_000_000
     private var downAt: UInt64?
+    /// The key was down at the last change of the modifiers.
+    private var held = false
 
     public init() {}
 
-    /// Returns true when the tap completes.
+    /// Returns true when the tap completes. Only a fresh press starts a tap: the key still held
+    /// after ⌃ of ⌃⌥V is let go is no single press.
     public mutating func flagsChanged(pressed: Bool, otherModifiers: Bool, now: UInt64) -> Bool {
+        let fresh = pressed && !held
+        held = pressed
         if otherModifiers {
             downAt = nil
             return false
         }
         if pressed {
-            if downAt == nil { downAt = now }
+            if fresh { downAt = now }
             return false
         }
         guard let down = downAt else { return false }

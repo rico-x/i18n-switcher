@@ -688,6 +688,21 @@ struct GestureDetectorTests {
         #expect(!up)
     }
 
+    /// ⌃⌥V with ⌃ let go first: the ⌥ still held is no fresh press, and letting it go is no tap.
+    @Test func optionLeftOverFromAShortcutIsNoTap() {
+        var d = SingleTapDetector()
+        _ = d.flagsChanged(pressed: false, otherModifiers: true, now: 0)
+        _ = d.flagsChanged(pressed: true, otherModifiers: true, now: 10_000_000)
+        d.interrupt()
+        _ = d.flagsChanged(pressed: true, otherModifiers: false, now: 200_000_000)
+        let up = d.flagsChanged(pressed: false, otherModifiers: false, now: 300_000_000)
+        #expect(!up)
+        // The next real tap still counts.
+        _ = d.flagsChanged(pressed: true, otherModifiers: false, now: 1_000_000_000)
+        let tap = d.flagsChanged(pressed: false, otherModifiers: false, now: 1_100_000_000)
+        #expect(tap)
+    }
+
     @Test func slowOptionIsNoTap() {
         var d = SingleTapDetector()
         _ = d.flagsChanged(pressed: true, otherModifiers: false, now: 0)
