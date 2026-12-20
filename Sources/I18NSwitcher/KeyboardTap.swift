@@ -518,15 +518,17 @@ final class KeyboardTap: @unchecked Sendable {
             guard current() else { return }
             let paste = PlainPaste(serial: request.serial, pid: pid)
             lastPlainPaste = paste
-            guard let plain = Clipboard.preparePlainText(on: pasteboard, onRead: { [self, weak paste] in
-                guard let paste, !paste.done else { return }
+            let previous = postedPlainPaste
+            guard let plain = Clipboard.preparePlainText(on: pasteboard, reusing: previous?.plain,
+                                                        onRead: { [weak self, weak paste] in
+                guard let self, let paste, !paste.done else { return }
                 paste.readAt = monotonicNow()
                 // Read before ⌘V: another program; the application's own read cannot be seen now.
                 guard paste.posted != 0 else { return }
                 let since = TimeInterval(paste.readAt &- paste.posted) / 1e9
                 let delay = max(Self.plainPasteAfterRead, Self.plainPasteShortest - since)
                 later(delay) { [self, weak paste] in
-                    if let paste { finishPlainPaste(paste) }
+                    if let paste { self.finishPlainPaste(paste) }
                 }
             }) else {
                 let line = "\(gesture), вставка без форматирования: в буфере обмена нет текста, запись конфиденциальная или её нельзя сохранить"
@@ -536,7 +538,15 @@ final class KeyboardTap: @unchecked Sendable {
                 }
                 return
             }
-            guard current() else {
+            // Only the newest paste owns the saved formats. The previous request may still
+            // have a cancellation or a timer queued on main, even after its ⌘V was dropped.
+            if let previous, previous.plain?.version == plain.version {
+                paste.readAt = previous.readAt
+                previous.done = true
+                previous.plain = nil
+                postedPlainPaste = nil
+            }
+            guard current(), pasteboard.changeCount == plain.version else {
                 paste.done = true
                 Clipboard.finishPlainText(plain, on: pasteboard)
                 shared.update { if $0.plainPaste == request { $0.plainPaste = nil } }
@@ -549,7 +559,9 @@ final class KeyboardTap: @unchecked Sendable {
             guard plain.saved != nil else { return }
             paste.plain = plain
             postedPlainPaste = paste
-            later(Self.plainPasteHold) { [self] in finishPlainPaste(paste) }
+            later(Self.plainPasteHold) { [self, weak paste] in
+                if let paste { finishPlainPaste(paste) }
+            }
         }
     }
 
@@ -603,7 +615,7 @@ final class KeyboardTap: @unchecked Sendable {
         let restored = Clipboard.finishPlainText(plain, on: pasteboard)
         var line = cancelled ? "отменена: адресат сменился до доставки ⌘V"
             : paste.readAt == 0 ? "текст не прочитан за \(Int(Self.plainPasteHold)) с"
-            : paste.readAt < paste.posted ? "текст прочитан до ⌘V другой программой"
+            : paste.readAt < paste.posted ? "первое чтение было до ⌘V"
             : "текст впервые прочитан через \((paste.readAt &- paste.posted) / 1_000_000) мс"
         line += restored ? ", форматы возвращены" : ", буфер уже изменён, форматы не возвращены"
         metrics.update { data in

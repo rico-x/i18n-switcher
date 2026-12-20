@@ -134,7 +134,7 @@ enum Clipboard {
     final class PlainTextPromise: NSObject, NSPasteboardItemDataProvider {
         private let text: String
         /// Dropped after the first read, with whatever it holds.
-        private var onRead: (() -> Void)?
+        fileprivate var onRead: (() -> Void)?
 
         init(text: String, onRead: @escaping () -> Void) {
             self.text = text
@@ -163,8 +163,15 @@ enum Clipboard {
     /// refused before its text is read, as for ⇧⇧.
     /// `onRead` runs on the main thread when an application first reads the text.
     /// `write` is the pasteboard write, replaceable in tests.
-    static func preparePlainText(on board: NSPasteboard, onRead: @escaping () -> Void = {},
+    static func preparePlainText(on board: NSPasteboard, reusing previous: PlainText? = nil,
+                                 onRead: @escaping () -> Void = {},
                                  write: (NSPasteboard, NSPasteboardItem) -> Bool = { $0.writeObjects([$1]) }) -> PlainText? {
+        // A retry can use our own temporary item without reading it (which would fulfil the
+        // promise ourselves). After its first read there is no further signal: use the deadline.
+        if let previous, previous.version == board.changeCount, let promise = previous.promise {
+            if promise.onRead != nil { promise.onRead = onRead }
+            return previous
+        }
         guard board.types?.contains(concealed) == false,
               let text = board.string(forType: .string), !text.isEmpty else { return nil }
         if let types = board.types, Set(types).isSubset(of: plainTypes), board.pasteboardItems?.count == 1 {

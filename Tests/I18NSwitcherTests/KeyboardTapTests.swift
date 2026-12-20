@@ -771,7 +771,7 @@ extension KeyboardTapTests {
         #expect(h.metrics.report()?.contains("вставок без форматирования 1 (отменено до доставки ⌘V 1)") == true)
     }
 
-    /// A late ⌘V of a cancelled paste is dropped and leaves the current paste alone.
+    /// Run the old cancellation on main before the retry arrives. Only the retry can restore RTF.
     @Test func plainPasteLateEventLeavesTheNextPaste() throws {
         let h = Harness()
         try writeRich(on: h.board)
@@ -780,15 +780,66 @@ extension KeyboardTapTests {
         let old = h.sent
         h.sent.removeAll()
         h.click()
-        h.delayed.removeAll()
         try #require(!pressPlainPaste(h))
         while !h.main.isEmpty { h.runMain() }
         let new = h.sent
         try #require(new.count == 2)
         h.sent = old
         #expect(h.deliver() == [false, false])
+        while !h.main.isEmpty { h.runMain() }
         h.sent = new
         #expect(h.deliver() == [true, true])
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == false)
+        let timerCount = h.delayed.count
+        #expect(h.board.string(forType: .string) == "bold")
+        try #require(h.delayed.count == timerCount + 1)
+        h.delayed.removeLast()()
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == true)
+        while !h.delayed.isEmpty { h.delayed.removeFirst()() }
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == true)
+    }
+
+    /// The first paste was read. Neither its short timer nor the two old deadlines may restore
+    /// the rich data before the third paste is delivered.
+    @Test func plainPasteThreeQuickPastesIgnoreOlderTimers() throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        let rtf = try #require(h.board.data(forType: .rtf))
+        for _ in 0..<2 {
+            try #require(!pressPlainPaste(h))
+            h.runMain()
+            try #require(h.deliver() == [true, true])
+            #expect(h.board.string(forType: .string) == "bold")
+        }
+        let oldTimers = h.delayed
+        h.delayed.removeAll()
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        for timer in oldTimers { timer() }
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == false)
+        #expect(h.deliver() == [true, true])
+        #expect(h.board.string(forType: .string) == "bold")
+        while !h.delayed.isEmpty { h.delayed.removeFirst()() }
+        #expect(h.board.data(forType: .rtf) == rtf)
+        #expect(h.tap.lastPlainPaste == nil)
+    }
+
+    @Test func plainPasteRetryDoesNotInheritAnUnrelatedCopy() throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        h.click()
+        h.board.clearContents()
+        h.board.setString("new", forType: .string)
+        let version = h.board.changeCount
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        #expect(h.deliver() == [false, false, true, true])
+        while !h.main.isEmpty { h.runMain() }
+        while !h.delayed.isEmpty { h.delayed.removeFirst()() }
+        #expect(h.board.changeCount == version)
+        #expect(h.board.string(forType: .string) == "new")
     }
 
     /// The down went through before the click: its up follows, the pair stays whole.
