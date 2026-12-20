@@ -515,7 +515,10 @@ final class KeyboardTap: @unchecked Sendable {
         onMain { [self] in
             // A click or a key, Tab included, clears the request.
             func current() -> Bool { frontmostPID() == pid && request.matches(shared.read()) }
-            guard current() else { return }
+            guard current() else {
+                shared.takePlainPaste(serial: request.serial)
+                return
+            }
             let paste = PlainPaste(serial: request.serial, pid: pid)
             lastPlainPaste = paste
             let previous = postedPlainPaste
@@ -531,6 +534,7 @@ final class KeyboardTap: @unchecked Sendable {
                     if let paste { self.finishPlainPaste(paste) }
                 }
             }) else {
+                shared.takePlainPaste(serial: request.serial)
                 let line = "\(gesture), вставка без форматирования: в буфере обмена нет текста, запись конфиденциальная или её нельзя сохранить"
                 metrics.update { data in
                     data.manualMisses.append((pid, line))
@@ -549,14 +553,20 @@ final class KeyboardTap: @unchecked Sendable {
             guard current(), pasteboard.changeCount == plain.version else {
                 paste.done = true
                 Clipboard.finishPlainText(plain, on: pasteboard)
-                shared.update { if $0.plainPaste == request { $0.plainPaste = nil } }
+                shared.takePlainPaste(serial: request.serial)
                 return
             }
             paste.posted = monotonicNow()
             // The tap checks the request again when the events reach it, and clears it then.
             injector.shortcut(MacKey.v, flags: .maskCommand, serial: request.serial)
             if acceptsTestInput { SelfTest.trace.add("tap   \(gesture) вставка без форматирования") }
-            guard plain.saved != nil else { return }
+            guard plain.saved != nil else {
+                // Plain text needs no restore, but its undelivered shortcut must still expire.
+                later(Self.plainPasteHold) { [shared] in
+                    shared.takePlainPaste(serial: request.serial)
+                }
+                return
+            }
             paste.plain = plain
             postedPlainPaste = paste
             later(Self.plainPasteHold) { [self, weak paste] in
@@ -576,28 +586,24 @@ final class KeyboardTap: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
         refresh() // an application switch clears the request
-        let state = shared.read()
-        guard let request = state.plainPaste, request.serial == serial, request.matches(state) else {
+        let accepted = shared.takePlainPaste(serial: serial)
+        if snapshot.plainPaste?.serial == serial { snapshot.plainPaste = nil }
+        guard accepted else {
             metrics.update { $0.cancelledPlainPastes += 1 }
             onMain { [self] in cancelPlainPaste(serial: serial) }
-            if state.plainPaste?.serial == serial {
-                snapshot.plainPaste = nil
-                shared.update { if $0.plainPaste?.serial == serial { $0.plainPaste = nil } }
-            }
             return nil
         }
         plainPasteDown = serial
-        resetContext("сочетание от i18n-switcher") // clears the request
+        resetContext("сочетание от i18n-switcher")
         metrics.update { $0.plainPastes += 1 }
         return Unmanaged.passUnretained(event)
     }
 
     /// Tap thread: a key, a click or a reset; a request not yet delivered is void.
     private func cancelPlainPaste() {
-        // Only the tap sets a request, always in both places: nil here is nil there.
-        guard snapshot.plainPaste != nil else { return }
+        guard let request = snapshot.plainPaste else { return }
         snapshot.plainPaste = nil
-        shared.update { $0.plainPaste = nil }
+        shared.takePlainPaste(serial: request.serial)
     }
 
     /// Main thread: the ⌘V of this paste was dropped; the formats come back at once.
@@ -612,6 +618,7 @@ final class KeyboardTap: @unchecked Sendable {
         guard !paste.done, let plain = paste.plain else { return }
         paste.done = true
         paste.plain = nil
+        shared.takePlainPaste(serial: paste.serial)
         let restored = Clipboard.finishPlainText(plain, on: pasteboard)
         var line = cancelled ? "отменена: адресат сменился до доставки ⌘V"
             : paste.readAt == 0 ? "текст не прочитан за \(Int(Self.plainPasteHold)) с"

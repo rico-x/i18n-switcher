@@ -84,8 +84,7 @@ struct SharedSnapshot {
     var pendingKeycodes: PendingKeycodes?
     var selection: SelectionRequest?
     /// The pending "paste without formatting". The tap clears it on a click, a key, an
-    /// application switch or another reset; the main thread sends ⌘V only while it stands, and
-    /// the tap lets that ⌘V through only while it still stands.
+    /// application switch or another reset. The main thread expires it before restoring formats.
     var plainPaste: PlainPasteRequest?
     var bindings = Bindings()
     var skipLongReselection = false
@@ -108,6 +107,18 @@ final class SharedState: @unchecked Sendable {
 
     func update(_ body: (inout SharedSnapshot) -> Void) {
         lock.withLockUnchecked { body(&$0) }
+    }
+
+    /// Delivery and expiry compete for the same request. Check and remove it under one lock
+    /// so a delayed key cannot pass on a snapshot taken before the clipboard was restored.
+    @discardableResult
+    func takePlainPaste(serial: UInt32) -> Bool {
+        lock.withLockUnchecked { state in
+            guard let request = state.plainPaste, request.serial == serial else { return false }
+            let current = request.matches(state)
+            state.plainPaste = nil
+            return current
+        }
     }
 }
 

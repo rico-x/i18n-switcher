@@ -842,6 +842,67 @@ extension KeyboardTapTests {
         #expect(h.board.string(forType: .string) == "new")
     }
 
+    /// Once the formats are back, a queued ⌘V must not paste RTF. A clipboard tool can
+    /// also trigger the short restore timer before the destination has received its event.
+    @Test(arguments: [false, true])
+    func plainPasteDeliveryAfterRestoreIsDropped(earlyRead: Bool) throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        try #require(h.sent.count == 2)
+        try #require(h.delays == [KeyboardTap.plainPasteHold])
+        if earlyRead {
+            #expect(h.board.string(forType: .string) == "bold")
+            try #require(h.delayed.count == 2)
+        }
+        h.delayed.removeLast()()
+        try #require(h.board.pasteboardItems?.first?.types.contains(.rtf) == true)
+        #expect(h.shared.read().plainPaste == nil)
+        #expect(h.deliver() == [false, false])
+        #expect(h.metrics.report()?.contains("вставок без форматирования 0") == true)
+    }
+
+    @Test func plainPasteAlreadyPlainStillExpires() throws {
+        let h = Harness()
+        h.board.clearContents()
+        h.board.setString("plain", forType: .string)
+        let version = h.board.changeCount
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        try #require(h.delays == [KeyboardTap.plainPasteHold])
+        h.delayed.removeFirst()()
+        #expect(h.deliver() == [false, false])
+        #expect(h.board.changeCount == version)
+    }
+
+    @Test func plainPasteDeadlineCannotCancelANewerRequest() throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        try #require(h.deliver() == [true, true])
+        try #require(!pressPlainPaste(h))
+        h.delayed.removeFirst()()
+        h.runMain()
+        #expect(h.deliver() == [true, true])
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == false)
+        while !h.delayed.isEmpty { h.delayed.removeFirst()() }
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == true)
+    }
+
+    @Test func plainPasteUpAfterDeadlineStillPasses() throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        try #require(h.sent.count == 2)
+        try #require(h.tap.handle(.keyDown, h.sent[0]) != nil)
+        h.delayed.removeFirst()()
+        #expect(h.tap.handle(.keyUp, h.sent[1]) != nil)
+        #expect(h.metrics.report()?.contains("вставок без форматирования 1") == true)
+    }
+
     /// The down went through before the click: its up follows, the pair stays whole.
     @Test func plainPasteUpFollowsItsDown() throws {
         let h = Harness()
