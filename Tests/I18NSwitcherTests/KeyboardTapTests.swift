@@ -488,7 +488,11 @@ struct KeyboardTapTests {
         let report = try #require(h.metrics.report())
         #expect(report.contains(TypingEngine.layoutChangedReason))
     }
+}
 
+/// Harness.runMain() runs inline. Fulfil pasteboard promises on the main thread as in the app.
+@MainActor
+extension KeyboardTapTests {
     private func pressPlainPaste(_ h: Harness) -> Bool {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: MacKey.v, keyDown: true)!
         event.flags = [.maskControl, .maskAlternate]
@@ -610,7 +614,9 @@ struct KeyboardTapTests {
         #expect(pressPlainPaste(h))
         #expect(h.main.isEmpty)
     }
+}
 
+extension KeyboardTapTests {
     @Test func staleEventsCannotCompleteANewBatch() throws {
         let h = Harness()
         try h.correct()
@@ -689,6 +695,7 @@ struct KeyboardTapTests {
 }
 
 /// ⌃⌥V is pasted only into the field and application it was pressed in.
+@MainActor
 extension KeyboardTapTests {
     /// Tab or Shift+Tab before the main thread runs: the key reaches the application, ⌘V is not
     /// sent and the clipboard is not touched.
