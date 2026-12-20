@@ -24,12 +24,13 @@ struct Injector {
         self.send = send
     }
 
-    /// A shortcut pressed for the user, down and up, with exactly these flags: the tap passes it on.
-    func shortcut(_ keyCode: UInt16, flags: CGEventFlags) {
+    /// A shortcut pressed for the user, down and up, with exactly these flags. Serial 0: the tap
+    /// passes it on; otherwise only while the "paste without formatting" of that serial stands.
+    func shortcut(_ keyCode: UInt16, flags: CGEventFlags, serial: UInt32 = 0) {
         for down in [true, false] {
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down) else { continue }
             event.flags = flags
-            event.setIntegerValueField(.eventSourceUserData, value: Self.shortcutTag << 32)
+            event.setIntegerValueField(.eventSourceUserData, value: Self.shortcutTag << 32 | Int64(serial))
             send(event)
         }
     }

@@ -39,6 +39,19 @@ struct PendingKeycodes: Sendable {
     }
 }
 
+/// One "paste without formatting", from ⌃⌥V to the delivery of its ⌘V. The serial rides in the
+/// ⌘V events, so a late event of an old paste is told apart from the current one.
+struct PlainPasteRequest: Sendable, Equatable {
+    let serial: UInt32
+    let pid: pid_t
+    let appVersion: Int
+
+    func matches(_ state: SharedSnapshot) -> Bool {
+        state.plainPaste == self && state.frontmostPID == pid && state.appVersion == appVersion &&
+            !state.paused && state.appMode != .off
+    }
+}
+
 /// State the main thread publishes and the tap thread reads on every key.
 struct SharedSnapshot {
     var layouts: [KeyLayout] = []
@@ -70,9 +83,10 @@ struct SharedSnapshot {
     var keycodeTyping = false
     var pendingKeycodes: PendingKeycodes?
     var selection: SelectionRequest?
-    /// The pending "paste without formatting". The tap clears it on a click, an application
-    /// switch or another reset; the main thread sends ⌘V only while it stands.
-    var plainPaste: UInt32?
+    /// The pending "paste without formatting". The tap clears it on a click, a key, an
+    /// application switch or another reset; the main thread sends ⌘V only while it stands, and
+    /// the tap lets that ⌘V through only while it still stands.
+    var plainPaste: PlainPasteRequest?
     var bindings = Bindings()
     var skipLongReselection = false
     func reselect(_ length: Int) -> Int { skipLongReselection && length > 256 ? 0 : length }

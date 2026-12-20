@@ -42,14 +42,24 @@ final class KeyboardTap: @unchecked Sendable {
     static let plainPasteHold: TimeInterval = 5
     /// One "paste without formatting", on the main thread.
     final class PlainPaste {
+        fileprivate let serial: UInt32
+        fileprivate let pid: pid_t
         fileprivate(set) var plain: Clipboard.PlainText?
         fileprivate var posted: UInt64 = 0
         fileprivate var readAt: UInt64 = 0
         fileprivate var done = false
+        fileprivate init(serial: UInt32, pid: pid_t) {
+            self.serial = serial
+            self.pid = pid
+        }
     }
     /// Main thread; lets tests see that a finished paste lets go of the saved clipboard.
     private(set) weak var lastPlainPaste: PlainPaste?
+    /// Main thread: the paste whose ⌘V may still be dropped, so its formats come back at once.
+    private var postedPlainPaste: PlainPaste?
     private var nextPlainPaste: UInt32 = 0
+    /// Tap thread: the paste whose ⌘V down went through; its up goes the same way.
+    private var plainPasteDown: UInt32 = 0
     /// Self-test mode: events tagged by SelfTest count as the user's typing.
     private let acceptsTestInput: Bool
     /// Set while a callback posts events, to keep its time out of the plain-event histogram.
@@ -230,6 +240,8 @@ final class KeyboardTap: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
         if tag == Injector.shortcutTag {
+            let serial = UInt32(truncatingIfNeeded: userData)
+            if serial != 0 { return plainPasteKey(event, serial: serial, down: down) }
             if down { resetContext("сочетание от i18n-switcher") }
             return Unmanaged.passUnretained(event)
         }
@@ -497,17 +509,14 @@ final class KeyboardTap: @unchecked Sendable {
     private func pastePlain(gesture: String) {
         let pid = snapshot.frontmostPID, app = snapshot.appVersion
         nextPlainPaste = nextPlainPaste == .max ? 1 : nextPlainPaste + 1
-        let serial = nextPlainPaste
-        snapshot.plainPaste = serial
-        shared.update { $0.plainPaste = serial }
+        let request = PlainPasteRequest(serial: nextPlainPaste, pid: pid, appVersion: app)
+        snapshot.plainPaste = request
+        shared.update { $0.plainPaste = request }
         onMain { [self] in
             // A click or a key, Tab included, clears the request.
-            func current() -> Bool {
-                let state = shared.read()
-                return frontmostPID() == pid && state.appVersion == app && state.plainPaste == serial
-            }
+            func current() -> Bool { frontmostPID() == pid && request.matches(shared.read()) }
             guard current() else { return }
-            let paste = PlainPaste()
+            let paste = PlainPaste(serial: request.serial, pid: pid)
             lastPlainPaste = paste
             guard let plain = Clipboard.preparePlainText(on: pasteboard, onRead: { [self, weak paste] in
                 guard let paste, !paste.done else { return }
@@ -517,7 +526,7 @@ final class KeyboardTap: @unchecked Sendable {
                 let since = TimeInterval(paste.readAt &- paste.posted) / 1e9
                 let delay = max(Self.plainPasteAfterRead, Self.plainPasteShortest - since)
                 later(delay) { [self, weak paste] in
-                    if let paste { finishPlainPaste(paste, pid: pid) }
+                    if let paste { finishPlainPaste(paste) }
                 }
             }) else {
                 let line = "\(gesture), вставка без форматирования: в буфере обмена нет текста, запись конфиденциальная или её нельзя сохранить"
@@ -530,21 +539,48 @@ final class KeyboardTap: @unchecked Sendable {
             guard current() else {
                 paste.done = true
                 Clipboard.finishPlainText(plain, on: pasteboard)
-                shared.update { if $0.plainPaste == serial { $0.plainPaste = nil } }
+                shared.update { if $0.plainPaste == request { $0.plainPaste = nil } }
                 return
             }
             paste.posted = monotonicNow()
-            injector.shortcut(MacKey.v, flags: .maskCommand)
-            shared.update { if $0.plainPaste == serial { $0.plainPaste = nil } }
-            metrics.update { $0.plainPastes += 1 }
+            // The tap checks the request again when the events reach it, and clears it then.
+            injector.shortcut(MacKey.v, flags: .maskCommand, serial: request.serial)
             if acceptsTestInput { SelfTest.trace.add("tap   \(gesture) вставка без форматирования") }
             guard plain.saved != nil else { return }
             paste.plain = plain
-            later(Self.plainPasteHold) { [self] in finishPlainPaste(paste, pid: pid) }
+            postedPlainPaste = paste
+            later(Self.plainPasteHold) { [self] in finishPlainPaste(paste) }
         }
     }
 
-    /// Tap thread: a key, a click or a reset; a request not yet sent is void.
+    /// Tap thread: the ⌘V of a "paste without formatting" reaches the tap. It goes on only while
+    /// its request stands for the same application; otherwise it is dropped, unless its down
+    /// already went through, so the pair stays whole. A late event of an old paste leaves the
+    /// current request alone.
+    private func plainPasteKey(_ event: CGEvent, serial: UInt32, down: Bool) -> Unmanaged<CGEvent>? {
+        guard down else {
+            guard plainPasteDown == serial else { return nil }
+            plainPasteDown = 0
+            return Unmanaged.passUnretained(event)
+        }
+        refresh() // an application switch clears the request
+        let state = shared.read()
+        guard let request = state.plainPaste, request.serial == serial, request.matches(state) else {
+            metrics.update { $0.cancelledPlainPastes += 1 }
+            onMain { [self] in cancelPlainPaste(serial: serial) }
+            if state.plainPaste?.serial == serial {
+                snapshot.plainPaste = nil
+                shared.update { if $0.plainPaste?.serial == serial { $0.plainPaste = nil } }
+            }
+            return nil
+        }
+        plainPasteDown = serial
+        resetContext("сочетание от i18n-switcher") // clears the request
+        metrics.update { $0.plainPastes += 1 }
+        return Unmanaged.passUnretained(event)
+    }
+
+    /// Tap thread: a key, a click or a reset; a request not yet delivered is void.
     private func cancelPlainPaste() {
         // Only the tap sets a request, always in both places: nil here is nil there.
         guard snapshot.plainPaste != nil else { return }
@@ -552,18 +588,26 @@ final class KeyboardTap: @unchecked Sendable {
         shared.update { $0.plainPaste = nil }
     }
 
+    /// Main thread: the ⌘V of this paste was dropped; the formats come back at once.
+    private func cancelPlainPaste(serial: UInt32) {
+        guard let paste = postedPlainPaste, paste.serial == serial else { return }
+        finishPlainPaste(paste, cancelled: true)
+    }
+
     /// Main thread: the formats go back once, and the report says when the text was read.
-    private func finishPlainPaste(_ paste: PlainPaste, pid: pid_t) {
+    private func finishPlainPaste(_ paste: PlainPaste, cancelled: Bool = false) {
+        if postedPlainPaste === paste { postedPlainPaste = nil }
         guard !paste.done, let plain = paste.plain else { return }
         paste.done = true
         paste.plain = nil
         let restored = Clipboard.finishPlainText(plain, on: pasteboard)
-        var line = paste.readAt == 0 ? "текст не прочитан за \(Int(Self.plainPasteHold)) с"
+        var line = cancelled ? "отменена: адресат сменился до доставки ⌘V"
+            : paste.readAt == 0 ? "текст не прочитан за \(Int(Self.plainPasteHold)) с"
             : paste.readAt < paste.posted ? "текст прочитан до ⌘V другой программой"
             : "текст впервые прочитан через \((paste.readAt &- paste.posted) / 1_000_000) мс"
         line += restored ? ", форматы возвращены" : ", буфер уже изменён, форматы не возвращены"
         metrics.update { data in
-            data.plainPasteLog.append((pid, line))
+            data.plainPasteLog.append((paste.pid, line))
             if data.plainPasteLog.count > 10 { data.plainPasteLog.removeFirst() }
         }
     }

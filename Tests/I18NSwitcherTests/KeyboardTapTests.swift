@@ -688,7 +688,7 @@ struct KeyboardTapTests {
     }
 }
 
-/// ⌃⌥V is pasted only into the field it was pressed in.
+/// ⌃⌥V is pasted only into the field and application it was pressed in.
 extension KeyboardTapTests {
     /// Tab or Shift+Tab before the main thread runs: the key reaches the application, ⌘V is not
     /// sent and the clipboard is not touched.
@@ -707,5 +707,104 @@ extension KeyboardTapTests {
         #expect(h.sent.isEmpty)
         #expect(h.board.changeCount == version)
         #expect(h.delayed.isEmpty)
+    }
+
+    /// A click in the window after ⌘V was sent, before it arrives: both events are dropped, the
+    /// formats come back at once and the paste does not count.
+    @Test func plainPasteClickBeforeDeliveryDrops() throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        try #require(h.codes(h.sent) == [Int64(MacKey.v), Int64(MacKey.v)])
+        h.click()
+        #expect(h.deliver() == [false, false])
+        try #require(h.main.count == 1)
+        h.runMain()
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == true)
+        let report = h.metrics.report() ?? ""
+        #expect(report.contains("вставок без форматирования 0 (отменено до доставки ⌘V 1)"))
+        #expect(report.contains("отменена: адресат сменился до доставки ⌘V, форматы возвращены"))
+    }
+
+    /// The user copies something new before the dropped paste is undone: the copy stays.
+    @Test func plainPasteDroppedKeepsANewerCopy() throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        h.click()
+        #expect(h.deliver() == [false, false])
+        h.board.clearContents()
+        h.board.setString("newer", forType: .string)
+        h.runMain()
+        #expect(h.board.string(forType: .string) == "newer")
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == false)
+    }
+
+    /// Another application and back (A → B → A) before ⌘V arrives: dropped all the same; the next
+    /// ⌃⌥V pastes once.
+    @Test func plainPasteActivationBeforeDeliveryDropsAndTheNextOneWorks() throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        try #require(h.sent.count == 2)
+        h.pid = 43
+        h.shared.update { $0.frontmostPID = 43; $0.appVersion += 1 }
+        h.pid = 42
+        h.shared.update { $0.frontmostPID = 42; $0.appVersion += 1 }
+        #expect(h.deliver() == [false, false])
+        while !h.main.isEmpty { h.runMain() }
+        #expect(h.board.pasteboardItems?.first?.types.contains(.rtf) == true)
+
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        #expect(h.deliver() == [true, true])
+        #expect(h.metrics.report()?.contains("вставок без форматирования 1 (отменено до доставки ⌘V 1)") == true)
+    }
+
+    /// A late ⌘V of a cancelled paste is dropped and leaves the current paste alone.
+    @Test func plainPasteLateEventLeavesTheNextPaste() throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        let old = h.sent
+        h.sent.removeAll()
+        h.click()
+        h.delayed.removeAll()
+        try #require(!pressPlainPaste(h))
+        while !h.main.isEmpty { h.runMain() }
+        let new = h.sent
+        try #require(new.count == 2)
+        h.sent = old
+        #expect(h.deliver() == [false, false])
+        h.sent = new
+        #expect(h.deliver() == [true, true])
+    }
+
+    /// The down went through before the click: its up follows, the pair stays whole.
+    @Test func plainPasteUpFollowsItsDown() throws {
+        let h = Harness()
+        try writeRich(on: h.board)
+        try #require(!pressPlainPaste(h))
+        h.runMain()
+        let events = h.sent
+        try #require(events.count == 2)
+        #expect(h.tap.handle(events[0].type, events[0]) != nil)
+        h.click()
+        #expect(h.tap.handle(events[1].type, events[1]) != nil)
+    }
+
+    /// Other shortcuts of the app, Emoji & Symbols among them, carry no paste and pass as before.
+    @Test func unnumberedShortcutStillPasses() {
+        let h = Harness()
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: down)!
+            event.flags = [.maskControl, .maskCommand]
+            event.setIntegerValueField(.eventSourceUserData, value: Injector.shortcutTag << 32)
+            #expect(h.tap.handle(down ? .keyDown : .keyUp, event) != nil)
+        }
     }
 }

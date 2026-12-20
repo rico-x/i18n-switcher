@@ -53,6 +53,8 @@ final class Metrics: @unchecked Sendable {
         var manualMisses: [(pid_t, String)] = []
         /// "Paste without formatting": when the application read the text, without the text.
         var plainPasteLog: [(pid_t, String)] = []
+        /// ⌘V of "paste without formatting" dropped: the target changed before it arrived.
+        var cancelledPlainPastes = 0
         /// The last words: app, length, layout and outcome, without the text.
         var recentWords: [(pid_t, String)] = []
         /// Words dropped because a key came in another layout: the events before, without text.
@@ -154,7 +156,8 @@ final class Metrics: @unchecked Sendable {
         }
         lines.append("Обработчик с отправкой замены или повтора: \(summary(data.postingCallbacks))")
         lines.append("Автоисправлений: \(data.corrections), ⇧⇧: исправлений \(data.manualFixes), " +
-                     "выделений \(data.selectionFixes) (через буфер обмена \(data.selectionViaClipboard)), слов перед курсором из поля \(data.caretFixes), переключений раскладки \(data.manualSwitches); регистр \(data.caseChanges), транслит \(data.transliterations), вставок без форматирования \(data.plainPastes)")
+                     "выделений \(data.selectionFixes) (через буфер обмена \(data.selectionViaClipboard)), слов перед курсором из поля \(data.caretFixes), переключений раскладки \(data.manualSwitches); регистр \(data.caseChanges), транслит \(data.transliterations), вставок без форматирования \(data.plainPastes)" +
+                     (data.cancelledPlainPastes > 0 ? " (отменено до доставки ⌘V \(data.cancelledPlainPastes))" : ""))
         lines.append("Не исправлено (поле не подтверждено): \(data.blockedByField)")
         lines.append("Задержано нажатий на время замены: \(data.heldKeys), повторов без символа раскладки: \(data.replayLayoutMisses), " +
                      "нажатий в старой раскладке сразу после переключения (исправлены): \(data.rewrittenKeys)")
