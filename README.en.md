@@ -6,7 +6,7 @@ i18n-switcher corrects text typed with the wrong Russian or English keyboard lay
 
 ![Word correction on Space](docs/images/demo.gif)
 
-The interface is in Russian. Features described here follow the source tree. Check the [changelog](CHANGELOG.md) for what has shipped.
+The stable version is [2026.12.24](https://github.com/rico-x/i18n-switcher/releases/tag/v2026.12.24). The interface is in Russian. Features described here follow the source tree. Check the [changelog](CHANGELOG.md) for what has shipped.
 
 ## Install
 
