@@ -101,6 +101,11 @@ public struct TypingEngine: Sendable {
     public var correctsMidWord = false
     /// Keep the words of the line for "Последние слова"; off while no gesture runs the command.
     public var keepsPhrase = false
+    /// The application is a terminal: "Последние слова" also takes options, paths and short
+    /// commands typed on a Russian layout ("ды -дф" is "ls -la").
+    public var commandLine = false
+    /// Words the last manual action replaced or brought back, for the statistics.
+    public private(set) var lastFixedWords = 0
     /// On the boundary after a correction in the middle, give back the punctuation the last keys
     /// meant on the old layout: "ujlf." switched after "ujl" is "года.", not "годаю".
     public var correctsPunctuationAfterSwitch = true
@@ -188,6 +193,9 @@ public struct TypingEngine: Sendable {
         var automatic: Bool
         /// The words of a converted phrase, as they were: an undo brings them all back.
         var phrase: [Recent] = []
+        /// The words before one converted by double Shift, as they are on screen: "Последние
+        /// слова" pressed right after it converts them too, and an undo keeps them.
+        var prior: [Recent] = []
     }
 
     public init(detector: Detector) {
@@ -415,6 +423,7 @@ public struct TypingEngine: Sendable {
                                     commitDead: deadPending)) else { return false }
             rejected = Self.exceptionKey(original)
             let typed = strokes
+            lastFixedWords = mid.leadTyped == nil ? 1 : 2
             resetText("отмена исправления посреди слова", now: now)
             keep(Recent(strokes: typed, layout: mid.from, suffix: ""))
             return true
@@ -425,11 +434,13 @@ public struct TypingEngine: Sendable {
                                           text: edit.before + edit.suffix, boundary: nil, switchTo: edit.layout)
             guard apply(replacement) else { return false }
             if edit.automatic { rejected = Self.exceptionKey(edit.word.unicodeScalars) }
+            lastFixedWords = edit.phrase.isEmpty ? (edit.before.contains(" ") ? 2 : 1) : edit.phrase.count
             resetText("отмена исправления", now: now)
             // The restored word stays a word: double Shift converts it again, also after a space.
             if edit.phrase.isEmpty {
-                keep(Recent(strokes: edit.strokes, layout: edit.layout, suffix: edit.suffix,
-                            symbols: containsSymbols(edit.strokes, layout: edit.layout)))
+                let word = Recent(strokes: edit.strokes, layout: edit.layout, suffix: edit.suffix,
+                                  symbols: containsSymbols(edit.strokes, layout: edit.layout))
+                if edit.prior.isEmpty { keep(word) } else { restore(edit.prior + [word]) }
             } else {
                 restore(edit.phrase)
             }
@@ -454,11 +465,14 @@ public struct TypingEngine: Sendable {
                                       text: converted + recent.suffix, boundary: nil, switchTo: rendered.targetLayout,
                                       commitDead: commitDead)
         guard apply(replacement) else { return false }
+        // `history` ends with the word itself when the caret is after its space.
+        let prior = recent.suffix.isEmpty ? history : Array(history.dropLast())
+        lastFixedWords = 1
         resetText("исправлено ⇧⇧", now: now)
         keep(Recent(strokes: recent.strokes, layout: rendered.targetLayout, suffix: recent.suffix,
                     symbols: containsSymbols(recent.strokes, layout: rendered.targetLayout)))
         undo = Edit(before: source, after: converted, word: source, strokes: recent.strokes, layout: recent.layout,
-                    suffix: recent.suffix, automatic: false)
+                    suffix: recent.suffix, automatic: false, prior: prior)
         return true
     }
 
@@ -513,6 +527,7 @@ public struct TypingEngine: Sendable {
             guard converted != source,
                   apply(Replacement(remove: strokes.count + suffix.count, text: converted + suffix, boundary: nil,
                                     switchTo: rendered.targetLayout)) else { return false }
+            lastFixedWords = 1
             resetText("исправлено ⇧⇧ по тексту поля", now: now)
             lastInput = now
             keep(Recent(strokes: strokes, layout: rendered.targetLayout, suffix: suffix,
@@ -533,23 +548,22 @@ public struct TypingEngine: Sendable {
     /// automatic correction or a 15 s pause, at most `phraseWords`. A word of another layout stops
     /// them, as do digits or symbols ("-m", "2") and a word of the typed language that is none in
     /// the other ("ok", "the"): those were typed on purpose. Converting again, or double Shift,
-    /// brings the phrase back.
+    /// brings the phrase back. Right after double Shift converted the last word, the words before
+    /// it are converted and that word stays.
     public mutating func fixPhrase(now: UInt64, apply: (Replacement) -> Bool) -> Bool {
         if lastInput == 0 || now &- lastInput > Self.lifetime {
             if lastInput != 0 { resetText("пауза дольше 15 с", now: now) }
             return false
         }
         guard !invalid, midSwitch == nil else { return false }
+        if let edit = undo, !edit.automatic, !edit.prior.isEmpty,
+           let done = fixPhrase(after: edit, now: now, apply: apply) { return done }
         var words = history
         if !strokes.isEmpty, let wordLayout {
             words.append(Recent(strokes: strokes, layout: wordLayout, suffix: "", symbols: symbols, manual: manualWord))
         }
         guard let last = words.last, let rendered = render(last) else { return false }
-        var start = words.count - 1
-        while start > 0, words.count - start < Self.phraseWords, joinsPhrase(words[start - 1], layout: last.layout) {
-            start -= 1
-        }
-        let run = Array(words[start...])
+        let run = phraseRun(words)
         var source = "", converted = "", remove = 0
         for token in run {
             guard let parts = render(token) else { return false }
@@ -563,6 +577,7 @@ public struct TypingEngine: Sendable {
         guard apply(Replacement(remove: remove, text: converted, boundary: nil, switchTo: rendered.targetLayout,
                                 commitDead: commitDead)) else { return false }
         let target = rendered.targetLayout
+        lastFixedWords = run.count
         resetText("исправлены последние слова", now: now)
         restore(run.map {
             Recent(strokes: $0.strokes, layout: target, suffix: $0.suffix,
@@ -573,6 +588,75 @@ public struct TypingEngine: Sendable {
                     suffix: last.suffix, automatic: false,
                     phrase: run.map { var word = $0; word.manual = true; return word })
         return true
+    }
+
+    /// "Последние слова" right after double Shift converted the last word: the words before it
+    /// follow. nil if none of them belongs to the phrase.
+    private mutating func fixPhrase(after edit: Edit, now: UInt64, apply: (Replacement) -> Bool) -> Bool? {
+        guard let target = counterpart(of: edit.layout) else { return nil }
+        let last = Recent(strokes: edit.strokes, layout: edit.layout, suffix: edit.suffix,
+                          symbols: containsSymbols(edit.strokes, layout: edit.layout))
+        let run = phraseRun(edit.prior + [last])
+        guard run.count > 1 else { return nil }
+        var source = "", converted = "", remove = edit.after.count + edit.suffix.count
+        for token in run.dropLast() {
+            guard let parts = render(token) else { return nil }
+            source += String(scalars: parts.source) + token.suffix
+            converted += detector.convertToken(source: parts.source, from: parts.from,
+                                               target: parts.target, to: parts.to) + token.suffix
+            remove += token.strokes.count + token.suffix.count
+        }
+        guard apply(Replacement(remove: remove, text: converted + edit.after + edit.suffix, boundary: nil,
+                                switchTo: target)) else { return false }
+        lastFixedWords = run.count - 1
+        resetText("исправлены последние слова", now: now)
+        restore(run.map {
+            Recent(strokes: $0.strokes, layout: target, suffix: $0.suffix,
+                   symbols: containsSymbols($0.strokes, layout: target), manual: true)
+        })
+        undo = Edit(before: source + edit.before, after: converted + edit.after, word: edit.word,
+                    strokes: edit.strokes, layout: edit.layout, suffix: edit.suffix, automatic: false,
+                    phrase: run.map { var word = $0; word.manual = true; return word })
+        return true
+    }
+
+    /// The last word and those before it that belong to the phrase, at most `phraseWords`.
+    private func phraseRun(_ words: [Recent]) -> [Recent] {
+        guard let last = words.last else { return [] }
+        var start = words.count - 1
+        while start > 0, words.count - start < Self.phraseWords,
+              joinsPhrase(words[start - 1], layout: last.layout)
+                || joinsCommand(words[start - 1], after: start > 1 ? words[start - 2] : nil, layout: last.layout) {
+            start -= 1
+        }
+        return Array(words[start...])
+    }
+
+    /// In a terminal, a token typed on a Russian layout belongs to the command unless it holds a
+    /// Russian word that is none in English: "ды" is "ls", "-т" is "-n", ".мфк" is "/var". A short
+    /// word after an option is its argument, a Russian word or not: "-т ты" is "-n ns".
+    private func joinsCommand(_ word: Recent, after before: Recent?, layout: Int) -> Bool {
+        guard commandLine, word.layout == layout, let parts = render(word), parts.from == .russian else { return false }
+        if let before, before.layout == layout, word.strokes.count <= 3, isRussianOption(before) { return true }
+        let from = detector.model(.russian), to = detector.model(.english)
+        var start = 0
+        while start < parts.source.count {
+            guard Language.russian.isLetter(parts.source[start]) else { start += 1; continue }
+            var end = start
+            while end < parts.source.count && Language.russian.isLetter(parts.source[end]) { end += 1 }
+            // One letter tells nothing: "-с" is "-c".
+            if end - start > 1, from.lexicon.contains(String(scalars: parts.source[start..<end]).lowercased()),
+               !to.lexicon.contains(String(scalars: parts.target[start..<end]).lowercased()) { return false }
+            start = end
+        }
+        return true
+    }
+
+    /// One or two hyphens, then a Russian letter: "-т", "--тфьуызфсу".
+    private func isRussianOption(_ token: Recent) -> Bool {
+        guard let scalars = layouts[token.layout].scalars(token.strokes) else { return false }
+        let hyphens = scalars.prefix { $0 == "-" }.count
+        return (1...2).contains(hyphens) && hyphens < scalars.count && Language.russian.isLetter(scalars[hyphens])
     }
 
     /// A word before the last one belongs to the phrase: same layout, no digits or symbols, not a

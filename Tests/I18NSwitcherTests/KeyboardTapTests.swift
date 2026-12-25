@@ -475,6 +475,8 @@ struct KeyboardTapTests {
         }
         #expect(backspaces.count == 11)
         #expect(h.selections == [KeyLayout.fixtureUS.id])
+        let after = try #require(h.metrics.report())
+        #expect(after.contains("⌃⌥P, последние слова: слов 2"))
     }
 
     /// A report of the system ends the layout the keys showed: a space after it belongs to the

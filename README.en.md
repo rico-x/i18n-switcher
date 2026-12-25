@@ -31,7 +31,7 @@ To update, quit the app and replace it in Applications. You may need to grant Ac
 
 Use **Клавиши** to assign commands to gestures. A dedicated layout switch bypasses selection and clipboard checks. Single Shift assignments conflict with double Shift. The menu warns before changing them. For other installed layouts, choose a pair and assign the selection command. Its direction follows the active layout. Automatic detection remains limited to English and Russian.
 
-The optional phrase command converts up to eight words typed last on one layout in the current line, from the keys pressed, right after the last word or after its spaces. It does not read the field, so it works in any app and in the sandbox. A word on another layout, a word with digits or symbols, and an English word that is no Russian word stop it. Pressing it again or double Shift restores the text. The pause menu offers 5, 15 or 60 minutes and resuming when the foreground application changes.
+The optional phrase command converts up to eight words typed last on one layout in the current line, from the keys pressed, right after the last word or after its spaces. It does not read the field, so it works in any app and in the sandbox. A word on another layout, a word with digits or symbols, and an English word that is no Russian word stop it. In terminals, options, paths and short commands typed on the Russian layout are converted with the phrase (`ды -дф` → `ls -la`). Pressed right after double Shift or Option converted the last word, it converts the words before it. Pressing it again or double Shift restores the text. The pause menu offers 5, 15 or 60 minutes and resuming when the foreground application changes.
 
 ## Per-app controls
 

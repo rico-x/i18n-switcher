@@ -14,6 +14,15 @@ struct MetricsTests {
         #expect(report.contains("  com.example.gone: 6 зн., EN, normal → исправлено"))
     }
 
+    @Test func reportListsManualFixesWithoutText() throws {
+        let metrics = Metrics()
+        metrics.noteApp(gone, name: "com.example.gone")
+        metrics.update { $0.manualLog.append((gone, Date(), "⌃⌥P, последние слова: слов 3")) }
+        let report = try #require(metrics.report())
+        #expect(report.contains("  com.example.gone: "))
+        #expect(report.contains(", ⌃⌥P, последние слова: слов 3"))
+    }
+
     @Test func unknownPidFallsBackToTheNumber() throws {
         let metrics = Metrics()
         metrics.update { $0.recentWords.append((gone, "1 зн., RU, normal → оставлено")) }

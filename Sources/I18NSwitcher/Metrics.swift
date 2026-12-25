@@ -51,6 +51,8 @@ final class Metrics: @unchecked Sendable {
         var lastForeignPID: pid_t = 0
         /// Double Shift or Option with no word to fix: frontmost pid and the buffer state.
         var manualMisses: [(pid_t, String)] = []
+        /// Manual corrections that worked: app, time, gesture and the number of words.
+        var manualLog: [(pid_t, Date, String)] = []
         /// "Paste without formatting": when the application read the text, without the text.
         var plainPasteLog: [(pid_t, String)] = []
         /// ⌘V of "paste without formatting" dropped: the target changed before it arrived.
@@ -109,7 +111,7 @@ final class Metrics: @unchecked Sendable {
             data.appNames[pid] = name
             guard data.appNames.count > 64 else { return }
             // Keep the names the report can still print.
-            let used = Set(data.recentWords.map(\.0) + data.manualMisses.map(\.0) + data.plainPasteLog.map(\.0) + [pid])
+            let used = Set(data.recentWords.map(\.0) + data.manualMisses.map(\.0) + data.manualLog.map(\.0) + data.plainPasteLog.map(\.0) + [pid])
             data.appNames = data.appNames.filter { used.contains($0.key) }
         }
     }
@@ -170,6 +172,13 @@ final class Metrics: @unchecked Sendable {
         var foreign = "Нажатий от других программ (пропущены): \(data.foreignKeys)"
         if data.lastForeignPID > 0 { foreign += ", последнее от \(Self.name(data.lastForeignPID, data.appNames))" }
         lines.append(foreign)
+        if !data.manualLog.isEmpty {
+            let time = DateFormatter()
+            time.dateFormat = "HH:mm:ss"
+            lines.append("")
+            lines.append("Ручные исправления и отмены (приложение: время, жест, сколько слов; без текста):")
+            lines.append(contentsOf: data.manualLog.map { "  \(Self.name($0.0, data.appNames)): \(time.string(from: $0.1)), \($0.2)" })
+        }
         if !data.manualMisses.isEmpty {
             lines.append("")
             lines.append("Ручные команды без слова для исправления (приложение, состояние буфера):")

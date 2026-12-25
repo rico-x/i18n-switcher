@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import I18NCore
 
@@ -270,6 +271,90 @@ struct TypingEngineTests {
         let done8 = h.phrase()
         #expect(done8)
         #expect(h.recorder.applied.last?.text == "привет как дела")
+    }
+
+    /// Double Shift converts the last word only; "Последние слова" right after it does the rest.
+    @Test(arguments: ["", " "]) func phraseAfterDoubleShiftConvertsTheWordsBefore(_ space: String) {
+        var h = Harness()
+        h.engine.autoSwitch = false
+        h.engine.keepsPhrase = true
+        h.type("ghbdtn rfr ltkf" + space)
+        let one = h.doubleShift()
+        #expect(one)
+        #expect(h.recorder.applied.last?.text == "дела" + space)
+        #expect(h.engine.lastFixedWords == 1)
+        let rest = h.phrase()
+        #expect(rest)
+        #expect(h.recorder.applied.last == Replacement(remove: 15 + space.count, text: "привет как дела" + space,
+                                                       boundary: nil, switchTo: Self.ru))
+        #expect(h.engine.lastFixedWords == 2)
+        let back = h.phrase()
+        #expect(back)
+        #expect(h.recorder.applied.last?.text == "ghbdtn rfr ltkf" + space)
+        let again = h.phrase()
+        #expect(again)
+        let undone = h.doubleShift()
+        #expect(undone)
+        #expect(h.recorder.applied.last?.text == "ghbdtn rfr ltkf" + space)
+        #expect(h.engine.lastFixedWords == 3)
+    }
+
+    @Test func undoOfDoubleShiftKeepsTheWordsBefore() {
+        var h = Harness()
+        h.engine.autoSwitch = false
+        h.engine.keepsPhrase = true
+        h.type("ghbdtn rfr ltkf")
+        let one = h.doubleShift(), undone = h.doubleShift(), all = h.phrase()
+        #expect(one && undone && all)
+        #expect(h.recorder.applied.last?.text == "привет как дела")
+    }
+
+    /// The words before the one converted were typed on purpose: only that word goes back.
+    @Test func phraseAfterDoubleShiftLeavesOtherWords() {
+        var h = Harness()
+        h.engine.autoSwitch = false
+        h.engine.keepsPhrase = true
+        h.type("hello ghbdtn")
+        let one = h.doubleShift(), back = h.phrase()
+        #expect(one && back)
+        #expect(h.recorder.applied.last?.text == "ghbdtn")
+        // Typed on after double Shift: the word it converted is not taken back with the new ones.
+        var next = Harness()
+        next.engine.autoSwitch = false
+        next.engine.keepsPhrase = true
+        next.type("ghbdtn ")
+        let first = next.doubleShift()
+        next.type("руддщ")
+        let second = next.phrase()
+        #expect(first && second)
+        #expect(next.recorder.applied.last?.text == "hello")
+    }
+
+    /// The app's dictionaries: "ты" is a Russian word, "ns" is no English one.
+    static func command(_ typed: String, terminal: Bool = true) throws -> String? {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        var h = Harness(detector: try Detector.load(directory: root.appendingPathComponent("Resources/dict")))
+        h.engine.autoSwitch = false
+        h.engine.keepsPhrase = true
+        h.engine.commandLine = terminal
+        h.layout = Self.ru
+        h.type(typed)
+        return h.phrase() ? h.recorder.applied.last?.text : nil
+    }
+
+    @Test(arguments: [("лгиусед пуе зщвы -т ты", "kubectl get pods -n ns"),
+                      ("лгиусед -т ты пуе зщвы", "kubectl -n ns get pods"),
+                      ("ды -дф", "ls -la"), ("св .мфк.дщп", "cd /var/log"), ("ды ащдвук", "ls folder"),
+                      ("руфв -т 20 ашду", "head -n 20 file")])
+    func phraseTakesOptionsAndShortCommandsInATerminal(_ typed: String, _ text: String) throws {
+        #expect(try Self.command(typed) == text)
+    }
+
+    @Test func terminalPhraseStopsAtRussianWords() throws {
+        #expect(try Self.command("привет ды -дф") == "ls -la")
+        #expect(try Self.command("-ь привет ьфшт") == "main")
+        // Elsewhere options and symbols still stop the phrase.
+        #expect(try Self.command("лгиусед пуе зщвы -т ты", terminal: false) == "ns")
     }
 
     @Test func phraseKeepsNoWordsWhenNoGestureRunsIt() {

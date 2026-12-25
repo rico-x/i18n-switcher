@@ -345,6 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mode = Exclusions.mode(for: app)
         let keycodes = Exclusions.usesKeycodes(app)
         let boundaryOnly = Exclusions.timing(for: app) == .boundaryOnly
+        let terminal = Exclusions.terminals.contains(id)
         shared.update { state in
             if activated || state.appMode != mode || state.keycodeTyping != keycodes || state.manualAddressBar != profile.manualAddressBar {
                 state.appVersion += 1
@@ -358,6 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.appMode = mode
             state.keycodeTyping = keycodes
             state.boundaryOnly = boundaryOnly
+            state.terminal = terminal
         }
         refreshStatus()
     }

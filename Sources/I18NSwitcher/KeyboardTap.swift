@@ -472,7 +472,7 @@ final class KeyboardTap: @unchecked Sendable {
         let fixed = engine.fixLast(now: monotonicNow(), apply: { self.apply($0, manual: true) })
         if acceptsTestInput { SelfTest.trace.add("tap   \(gesture) fixLast=\(fixed)") }
         if fixed {
-            metrics.update { $0.manualFixes += 1 }
+            noteManualFix(gesture)
             if let word = engine.takeRejected(), snapshot.learnFromUndo, !word.isEmpty {
                 if let scope = snapshot.learningScope { notify(.rejected(word, scope: scope)) }
             }
@@ -487,13 +487,23 @@ final class KeyboardTap: @unchecked Sendable {
         }
     }
 
+    /// Which gesture worked, where and on how many words, without the text.
+    private func noteManualFix(_ gesture: String) {
+        let pid = snapshot.frontmostPID, words = engine.lastFixedWords, time = Date()
+        metrics.update { data in
+            data.manualFixes += 1
+            data.manualLog.append((pid, time, "\(gesture): слов \(words)"))
+            if data.manualLog.count > 20 { data.manualLog.removeFirst() }
+        }
+    }
+
     /// "Последние слова": the words typed last, from the buffer; the field is not read.
     private func fixPhrase(gesture: String) {
         activeContext = engine.contextGeneration
         let fixed = engine.fixPhrase(now: monotonicNow(), apply: { self.apply($0, manual: true) })
         if acceptsTestInput { SelfTest.trace.add("tap   \(gesture) fixPhrase=\(fixed)") }
         if fixed {
-            metrics.update { $0.manualFixes += 1 }
+            noteManualFix("\(gesture), последние слова")
         } else {
             let line = "\(gesture), последние слова: \(engine.diagnosis(now: monotonicNow())), режим \(snapshot.appMode.rawValue)"
             let pid = snapshot.frontmostPID
@@ -769,10 +779,8 @@ final class KeyboardTap: @unchecked Sendable {
         if text == nil, let beforeCaret, typedPID == snapshot.frontmostPID, engine.mayReadFieldWord(now: monotonicNow()) {
             activeContext = engine.contextGeneration
             if engine.fixText(beforeCaret, current: current, now: monotonicNow(), apply: { self.apply($0, manual: true) }) {
-                metrics.update {
-                    $0.manualFixes += 1
-                    $0.caretFixes += 1
-                }
+                noteManualFix("Слово перед курсором из поля")
+                metrics.update { $0.caretFixes += 1 }
                 return
             }
         }
@@ -980,6 +988,7 @@ final class KeyboardTap: @unchecked Sendable {
         }
         engine.autoSwitch = state.autoSwitch && state.appMode == .normal
         engine.correctsMidWord = state.midWord && !state.boundaryOnly
+        engine.commandLine = state.terminal
         // The system reported a layout: ours confirms the switch, any other one (⌃Space, the menu,
         // another app's layout) ends it, even with no key typed in between.
         if state.systemVersion != seenSystemVersion {

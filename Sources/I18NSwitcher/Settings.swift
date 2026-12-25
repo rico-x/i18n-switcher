@@ -236,11 +236,14 @@ enum Exclusions {
     private static let rulesKey = "appRules"
     private static let gamesKey = "excludeGames"
 
-    /// The starting list: automatic correction off, double Shift still works.
-    static let builtin: [String] = [
-        // Terminals
+    /// "Последние слова" takes options and short commands here, whatever the mode.
+    static let terminals: [String] = [
         "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "com.github.wez.wezterm",
         "net.kovidgoyal.kitty", "io.alacritty", "dev.warp.Warp-Stable", "co.zeit.hyper", "com.raphaelamorim.rio",
+    ]
+
+    /// The starting list: automatic correction off, double Shift still works.
+    static let builtin: [String] = terminals + [
         // Code editors and IDEs
         "com.apple.dt.Xcode", "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92",
         "com.sublimetext.4", "dev.zed.Zed", "com.panic.Nova", "com.jetbrains.*", "com.google.android.studio*",

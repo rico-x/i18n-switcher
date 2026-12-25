@@ -74,6 +74,8 @@ struct SharedSnapshot {
     var appMode = AppMode.normal
     /// The frontmost application corrects words at the space or Enter only.
     var boundaryOnly = false
+    /// The frontmost application is a terminal.
+    var terminal = false
     var frontmostPID: pid_t = 0
     /// Bumped when another application becomes active.
     var appVersion = 0
